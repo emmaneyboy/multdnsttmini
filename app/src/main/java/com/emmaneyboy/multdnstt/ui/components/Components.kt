@@ -34,11 +34,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -53,6 +55,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.emmaneyboy.multdnstt.data.model.ResolverEntry
 import com.emmaneyboy.multdnstt.util.stateLabel
@@ -346,8 +352,12 @@ fun StateChip(state: String, modifier: Modifier = Modifier) {
     val (container, content) = stateColors(state)
     val animatedContainer by animateColorAsState(container, label = "status container")
     val animatedContent by animateColorAsState(content, label = "status content")
+    val label = stateLabel(state)
     Surface(
-        modifier = modifier,
+        modifier = modifier.semantics {
+            liveRegion = LiveRegionMode.Polite
+            contentDescription = "Status: $label"
+        },
         shape = CircleShape,
         color = animatedContainer,
     ) {
@@ -358,7 +368,7 @@ fun StateChip(state: String, modifier: Modifier = Modifier) {
         ) {
             Surface(shape = CircleShape, color = animatedContent, modifier = Modifier.size(6.dp)) {}
             Text(
-                stateLabel(state),
+                label,
                 style = MaterialTheme.typography.labelSmall,
                 color = animatedContent,
             )
@@ -561,7 +571,7 @@ fun EmptyState(
         Icon(
             icon,
             contentDescription = null,
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier.size(48.dp),
             tint = MaterialTheme.colorScheme.primary,
         )
         Text(title, style = MaterialTheme.typography.titleMedium)
@@ -572,6 +582,69 @@ fun EmptyState(
         )
         if (actionLabel != null && onAction != null) {
             Button(onClick = onAction) { Text(actionLabel) }
+        }
+    }
+}
+
+@Composable
+fun LoadingState(
+    title: String = "Loading",
+    text: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 32.dp, horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier
+                .size(32.dp)
+                .semantics { contentDescription = title },
+        )
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        if (text != null) {
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+fun ErrorState(
+    title: String,
+    text: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.errorContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            if (actionLabel != null && onAction != null) {
+                OutlinedButton(onClick = onAction) { Text(actionLabel) }
+            }
         }
     }
 }

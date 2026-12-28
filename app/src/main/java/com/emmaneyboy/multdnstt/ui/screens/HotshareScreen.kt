@@ -45,6 +45,7 @@ import com.emmaneyboy.multdnstt.ui.components.LabeledField
 import com.emmaneyboy.multdnstt.ui.components.LabeledSwitch
 import com.emmaneyboy.multdnstt.ui.components.QrCodeImage
 import com.emmaneyboy.multdnstt.ui.components.SectionCard
+import com.emmaneyboy.multdnstt.ui.components.ErrorState
 import com.emmaneyboy.multdnstt.util.HotshareUrl
 import com.emmaneyboy.multdnstt.vpn.VpnState
 
@@ -125,10 +126,11 @@ fun HotshareScreen(vm: MainViewModel) {
                     )
                 }
                 if (snapshot.share.lastError.isNotBlank()) {
-                    Text(
-                        "Listener error: ${snapshot.share.lastError}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                    ErrorState(
+                        title = "Hotshare listener error",
+                        text = snapshot.share.lastError,
+                        actionLabel = "Retry",
+                        onAction = { vm.applyShareSettings(settings.share) },
                     )
                 }
                 LabeledSwitch(

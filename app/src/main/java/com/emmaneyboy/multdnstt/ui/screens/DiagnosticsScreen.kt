@@ -41,6 +41,7 @@ import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.KeyValueRow
 import com.emmaneyboy.multdnstt.ui.components.LabeledField
 import com.emmaneyboy.multdnstt.ui.components.SectionCard
+import com.emmaneyboy.multdnstt.ui.components.LoadingState
 import com.emmaneyboy.multdnstt.ui.components.StateChip
 import com.emmaneyboy.multdnstt.util.BatteryOptimization
 import com.emmaneyboy.multdnstt.util.formatCount
@@ -107,6 +108,16 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                         Text(if (resolversProbing) "Probing…" else "Re-probe resolvers")
                     }
                 }
+
+            }
+        }
+
+        if (pinging && report == null) {
+            item {
+                LoadingState(
+                    title = "Running diagnostics",
+                    text = "Probing the target through each available clone.",
+                )
             }
         }
 

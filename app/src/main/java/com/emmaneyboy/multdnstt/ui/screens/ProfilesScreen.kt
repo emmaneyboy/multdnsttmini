@@ -115,7 +115,7 @@ fun ProfilesScreen(vm: MainViewModel) {
                 if (selecting) {
                     SectionCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = endSelection, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = endSelection, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.Close, contentDescription = "Cancel selection")
                             }
                             Text(
@@ -133,14 +133,14 @@ fun ProfilesScreen(vm: MainViewModel) {
                             IconButton(
                                 enabled = selection.isNotEmpty(),
                                 onClick = { exporting = state.profiles.filter { it.id in selection } },
-                                modifier = Modifier.size(40.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(Icons.Filled.Share, contentDescription = "Export selected")
                             }
                             IconButton(
                                 enabled = selection.isNotEmpty(),
                                 onClick = { confirmDeleteSelected = true },
-                                modifier = Modifier.size(40.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
                                     Icons.Filled.Delete,
@@ -279,16 +279,16 @@ fun ProfilesScreen(vm: MainViewModel) {
                                 Text(if (isActive) "Active" else "Activate")
                             }
                             Spacer(Modifier.weight(1f))
-                            IconButton(onClick = { editing = profile }, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = { editing = profile }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.Edit, contentDescription = "Edit", modifier = Modifier.size(20.dp))
                             }
-                            IconButton(onClick = { vm.duplicateProfile(profile.id) }, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = { vm.duplicateProfile(profile.id) }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = "Duplicate", modifier = Modifier.size(20.dp))
                             }
-                            IconButton(onClick = { exporting = listOf(profile) }, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = { exporting = listOf(profile) }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.Share, contentDescription = "Export", modifier = Modifier.size(20.dp))
                             }
-                            IconButton(onClick = { deleting = profile }, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = { deleting = profile }, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     Icons.Filled.Delete,
                                     contentDescription = "Delete",

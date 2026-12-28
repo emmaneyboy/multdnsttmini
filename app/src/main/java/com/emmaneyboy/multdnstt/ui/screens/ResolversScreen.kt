@@ -243,10 +243,10 @@ fun ResolversScreen(vm: MainViewModel) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
-                            IconButton(onClick = { editing = resolver }, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = { editing = resolver }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.Edit, contentDescription = "Edit", modifier = Modifier.size(20.dp))
                             }
-                            IconButton(onClick = { deleting = resolver }, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = { deleting = resolver }, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     Icons.Filled.Delete,
                                     contentDescription = "Delete",

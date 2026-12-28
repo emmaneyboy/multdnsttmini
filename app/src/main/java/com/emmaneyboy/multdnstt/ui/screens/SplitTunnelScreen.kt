@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +40,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.data.model.SplitMode
 import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.SectionCard
+import com.emmaneyboy.multdnstt.ui.components.LoadingState
+import com.emmaneyboy.multdnstt.ui.components.EmptyState
 import com.emmaneyboy.multdnstt.util.InstalledApp
 
 @Composable
@@ -162,13 +164,23 @@ fun SplitTunnelScreen(vm: MainViewModel) {
 
         if (loading) {
             item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(24.dp),
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                LoadingState(
+                    title = "Loading apps",
+                    text = "Installed app names are being enumerated on this device.",
+                )
+            }
+        }
+
+        if (!loading && mode != SplitMode.ALL && filtered.isEmpty()) {
+            item {
+                SectionCard {
+                    EmptyState(
+                        icon = Icons.Filled.Search,
+                        title = "No apps found",
+                        text = "Clear the search or verify that installed apps are available.",
+                        actionLabel = "Clear search",
+                        onAction = { query = "" },
+                    )
                 }
             }
         }
@@ -208,6 +220,7 @@ private fun AppRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
             .clickable(enabled = enabled) { onToggle(!checked) }
             .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,

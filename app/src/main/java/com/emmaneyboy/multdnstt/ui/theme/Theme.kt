@@ -2,6 +2,8 @@ package com.emmaneyboy.multdnstt.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -14,6 +16,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import android.os.Build
 import com.emmaneyboy.multdnstt.data.model.ThemeMode
 
 val Teal = Color(0xFF087F8C)
@@ -120,8 +123,14 @@ fun MultDnsttTheme(mode: String, content: @Composable () -> Unit) {
             WindowCompat.getInsetsController(activity.window, view).isAppearanceLightStatusBars = !dark
         }
     }
+    val scheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (dark) dynamicDarkColorScheme(view.context) else dynamicLightColorScheme(view.context)
+    } else {
+        if (dark) DarkColors else LightColors
+    }
+
     MaterialTheme(
-        colorScheme = if (dark) DarkColors else LightColors,
+        colorScheme = scheme,
         typography = AppTypography,
         shapes = AppShapes,
         content = content,

@@ -153,7 +153,7 @@ fun ClonesScreen(vm: MainViewModel) {
                         IconButton(
                             enabled = state.clones.isNotEmpty(),
                             onClick = { clearing = true },
-                            modifier = Modifier.size(40.dp),
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
                                 Icons.Filled.DeleteSweep,
@@ -362,13 +362,13 @@ private fun CloneCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onEdit, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.Edit, contentDescription = "Edit", modifier = Modifier.size(20.dp))
                 }
-                IconButton(onClick = onDuplicate, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onDuplicate, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.ContentCopy, contentDescription = "Duplicate", modifier = Modifier.size(20.dp))
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                     Icon(
                         Icons.Filled.Delete,
                         contentDescription = "Delete",
