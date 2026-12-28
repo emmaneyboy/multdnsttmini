@@ -77,7 +77,6 @@ fun SettingsScreen(vm: MainViewModel) {
                 reconnectCooldownSec = draft.reconnectCooldownSec,
                 preserveDegradedTunnel = draft.preserveDegradedTunnel,
                 mainConnectionTimeoutSec = draft.mainConnectionTimeoutSec,
-                utls = draft.utls,
                 maxConns = draft.maxConns,
                 autoReconnect = draft.autoReconnect,
                 sendBufferKb = draft.sendBufferKb,
@@ -258,18 +257,6 @@ fun SettingsScreen(vm: MainViewModel) {
                     onCheckedChange = { draft = draft.copy(ipv6Enabled = it) },
                 )
                 HorizontalDivider()
-                Text("TLS fingerprint (DoH/DoT)", style = MaterialTheme.typography.labelLarge)
-                ChoiceChips(
-                    options = listOf("default" to "uTLS (camouflaged)", "none" to "Standard Go TLS"),
-                    selected = draft.utls,
-                    onSelect = { value -> draft = draft.copy(utls = value) },
-                )
-                Text(
-                    "uTLS randomizes the TLS ClientHello for DoH and DoT resolvers. " +
-                        "Use standard Go TLS only for debugging or when a resolver rejects the uTLS fingerprints.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 NumberField("Max concurrent connections", draft.maxConns, { draft = draft.copy(maxConns = it) })
                 Text("Log level", style = MaterialTheme.typography.labelLarge)
                 ChoiceChips(
@@ -412,7 +399,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 HorizontalDivider()
                 LabeledSwitch(
                     title = "TCP_NODELAY",
-                    subtitle = "Disable Nagle on SOCKS and DoT/DoH sockets for lower interactive latency.",
+                    subtitle = "Disable Nagle on TCP sockets and forwarded streams for lower interactive latency.",
                     checked = draft.tcpNoDelay,
                     onCheckedChange = { draft = draft.copy(tcpNoDelay = it) },
                 )

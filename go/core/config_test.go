@@ -40,6 +40,22 @@ func TestParseConfigKeepsExplicitUnlimitedReconnect(t *testing.T) {
 	}
 }
 
+func TestParseConfigRejectsNonUDPResolvers(t *testing.T) {
+	for _, resolverType := range []string{"dot", "doh"} {
+		raw := `{"clones":[{"id":"clone-1","resolvers":[{"type":"` + resolverType + `","address":"1.1.1.1"}]}]}`
+		if _, err := parseConfig(raw); err == nil {
+			t.Errorf("parseConfig accepted resolver type %q; only udp is supported", resolverType)
+		}
+	}
+}
+
+func TestNormalizeResolverDefaultsUDPPort(t *testing.T) {
+	resolver := normalizeResolver(ResolverConfig{Type: "UDP", Address: "8.8.8.8"})
+	if resolver.Type != "udp" || resolver.Address != "8.8.8.8:53" {
+		t.Fatalf("normalized resolver = %+v, want udp 8.8.8.8:53", resolver)
+	}
+}
+
 func TestNormalizeStrategyIncludesAdaptive(t *testing.T) {
 	if got := normalizeStrategy("adaptive"); got != StrategyAdaptive {
 		t.Fatalf("normalizeStrategy(adaptive) = %q, want %q", got, StrategyAdaptive)

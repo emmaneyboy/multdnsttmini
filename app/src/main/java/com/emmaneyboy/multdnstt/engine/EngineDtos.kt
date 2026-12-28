@@ -74,7 +74,6 @@ data class EngineConfig(
     val reconnectCooldownSec: Int = 30,
     val preserveDegradedTunnel: Boolean = true,
     val mainConnectionTimeoutSec: Int = 60,
-    val utls: String = "default",
     val maxConns: Int = 512,
     val connectTimeoutSec: Int = 20,
     val autoReconnect: Boolean = true,

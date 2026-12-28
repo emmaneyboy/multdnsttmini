@@ -32,10 +32,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -71,7 +72,6 @@ import com.emmaneyboy.multdnstt.util.formatCount
 import com.emmaneyboy.multdnstt.util.formatDuration
 import com.emmaneyboy.multdnstt.util.formatRate
 import com.emmaneyboy.multdnstt.util.formatRtt
-import com.emmaneyboy.multdnstt.util.BatteryOptimization
 import com.emmaneyboy.multdnstt.util.stateLabel
 import com.emmaneyboy.multdnstt.vpn.VpnState
 
@@ -94,8 +94,6 @@ fun DashboardScreen(
     val txBps = if (usingTun) telemetry.tunTxBps else snapshot.txBps
     val rxBps = if (usingTun) telemetry.tunRxBps else snapshot.rxBps
     val speedHistory by vm.speedHistory.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val batteryIgnored = BatteryOptimization.isIgnoring(context)
     val connected = vpnState is VpnState.Connected
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(connected) {
@@ -376,35 +374,6 @@ fun DashboardScreen(
 
         item {
             SectionCard(
-                title = "Battery optimization",
-                subtitle = if (batteryIgnored) {
-                    "Background tunnel activity is exempt from battery restrictions."
-                } else {
-                    "Battery restrictions may pause clones while the app is in the background."
-                },
-                action = {
-                    TextButton(onClick = { onNavigate(Routes.SETTINGS) }) {
-                        Text("Review")
-                    }
-                },
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Filled.BatteryChargingFull,
-                        contentDescription = null,
-                        tint = if (batteryIgnored) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        if (batteryIgnored) "Optimization exemption active" else "Optimization is active",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-        }
-
-        item {
-            SectionCard(
                 title = "Clones",
                 subtitle = "${clones.count { it.enabled }} enabled · ${clones.count { it.state == "healthy" }} healthy",
                 action = {
@@ -419,9 +388,13 @@ fun DashboardScreen(
                     )
                 } else {
                     val sorted = clones.sortedBy { it.name }
-                    val preview = sorted.take(4)
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        preview.forEachIndexed { index, clone ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 224.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        sorted.forEachIndexed { index, clone ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -454,17 +427,9 @@ fun DashboardScreen(
                                     )
                                 }
                             }
-                            if (index < preview.lastIndex) {
+                            if (index < sorted.lastIndex) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                             }
-                        }
-                        if (sorted.size > preview.size) {
-                            Text(
-                                "${sorted.size - preview.size} more clones",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 8.dp),
-                            )
                         }
                     }
                 }

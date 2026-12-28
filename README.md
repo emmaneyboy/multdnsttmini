@@ -90,8 +90,8 @@ SSH `direct-tcpip` channel → internet.
 Traffic path for UDP: app → TUN → hev → SOCKS5 UDP ASSOCIATE → pinned clone →
 udpgw frame over SSH `direct-tcpip 127.0.0.1:7300` → internet.
 
-All Go sockets (resolver UDP sockets, DoT/DoH TLS sockets, diagnostics) are
-protected through `VpnService.protect(fd)` so they never re-enter the tunnel.
+All Go sockets (resolver UDP sockets and diagnostics) are protected through
+`VpnService.protect(fd)` so they never re-enter the tunnel.
 The app package itself is excluded from the VPN, so resolver host-name lookups
 also stay outside the TUN.
 
@@ -278,8 +278,8 @@ one. **Shuffle resolver** picks another preferred resolver while keeping the old
 one in the fallback pool.
 
 ### Resolvers
-Reusable resolver list with UDP, DoT and DoH entries. Presets (Cloudflare,
-Google, Quad9, AdGuard, GLO 1-4) can be added in one tap. Enable/disable, edit or delete
+Reusable UDP DNS resolver list. Built-in presets are Google and GLO 1-4; custom
+UDP endpoints can also be added. Enable/disable, edit, reorder or delete
 entries; deletions are removed from profile/clone assignments. A clone normally
 prefers one randomly assigned resolver from its profile's list and keeps the
 others as fallbacks; a manual edit can reorder or extend that pool. The engine
@@ -361,9 +361,9 @@ closes the task while the foreground VPN continues if connected.
 ### Settings
 Theme (system/light/dark), strategy (adaptive recommended default), MTU, SOCKS port,
 health probe interval and target, VPN DNS1/DNS2, mapped DNS (default on), IPv6
-routing (default off), UDPGW toggle/port, sticky UDP, DoH/DoT TLS camouflage
-(uTLS or standard Go TLS), max connections, log level, automatic reconnect,
-battery helpers, profile export/import, reset traffic, live logs, **Hotshare**
+routing (default off), UDPGW toggle/port, sticky UDP, max connections, log
+level, automatic reconnect, battery helpers, profile export/import, reset
+traffic, live logs, **Hotshare**
 (LAN SOCKS5 toggle + optional auth), quick resolver probe-on-connect, and
 **Restore default settings** (confirmation dialog; profiles, resolvers and clones
 are preserved).
@@ -381,11 +381,10 @@ because they are applied when a new DNS/SSH session is built.
 
 * **dnstt** is the original bamsoftware implementation, vendored from release
   `20260501` under `go/upstream/dnstt` and adapted into `go/core/dnsttclient`.
-  Each clone selects one of its configured resolvers (UDP, DoT or DoH) and
+  Each clone selects one of its configured UDP resolvers and
   builds a fresh KCP/smux/Noise session with a new ClientID. Queries are TXT
   records, the MTU is derived from the tunnel domain, and `OpenStream()` is the
-  SSH transport. DoH/DoT use the upstream uTLS fingerprint distribution by
-  default; Settings can switch to standard Go TLS for debugging.
+  SSH transport. DoH and DoT transports are not included in the app engine.
 * **SSH** uses `golang.org/x/crypto/ssh` with password and/or private-key auth.
   Channels are opened per SOCKS connection; a single SSH transport is shared by
   all channels of that clone, and a dead transport is recycled without touching
@@ -472,9 +471,8 @@ because they are applied when a new DNS/SSH session is built.
 * **Tunnel stays in Connecting / payload too small** → confirm the server runs
   the original dnstt (not a vaydns-only mode), the public key is the server's
   64-hex Noise key, and the tunnel domain is short enough to leave at least
-  80 bytes of payload. The clone log reports the effective MTU. For DoH/DoT,
-  try **Standard Go TLS** in Settings if a resolver rejects the uTLS
-  ClientHello.
+  80 bytes of payload. The clone log reports the effective MTU. Confirm the
+  selected UDP DNS resolver is reachable on port 53.
 * **TCP streams that are already open** when a clone dies are closed (SSH channels
   cannot be migrated transparently); the app retries and new connections fail
   over. UDP re-pins automatically on the next datagram.

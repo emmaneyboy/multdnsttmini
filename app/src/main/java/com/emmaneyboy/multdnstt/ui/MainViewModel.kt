@@ -16,6 +16,7 @@ import com.emmaneyboy.multdnstt.data.model.SplitMode
 import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.data.model.ThemeMode
 import com.emmaneyboy.multdnstt.data.model.defaultResolvers
+import com.emmaneyboy.multdnstt.data.model.isSupportedResolver
 import com.emmaneyboy.multdnstt.data.model.newId
 import com.emmaneyboy.multdnstt.engine.AppGraph
 import com.emmaneyboy.multdnstt.engine.EngineConfigFactory
@@ -527,12 +528,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------------
 
     fun saveResolver(entry: ResolverEntry) {
+        val udpEntry = entry.copy(type = "udp")
         persist("Resolver saved") { s ->
-            val exists = s.resolvers.any { it.id == entry.id }
+            val exists = s.resolvers.any { it.id == udpEntry.id }
             val resolvers = if (exists) {
-                s.resolvers.map { if (it.id == entry.id) entry else it }
+                s.resolvers.map { if (it.id == udpEntry.id) udpEntry else it }
             } else {
-                s.resolvers + entry
+                s.resolvers + udpEntry
             }
             s.copy(resolvers = resolvers)
         }
@@ -837,20 +839,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val usedResolverIds = s.resolvers.map { it.id }.toMutableSet()
                     val resolverIdMap = mutableMapOf<String, String>()
                     val resolvers = s.resolvers.toMutableList()
-                    payload.resolvers.forEach { incoming ->
-                        val existing = resolvers.firstOrNull {
-                            it.type == incoming.type && it.address == incoming.address
+                    payload.resolvers
+                        .filter { it.isSupportedResolver() }
+                        .map { it.copy(type = "udp") }
+                        .forEach { incoming ->
+                            val existing = resolvers.firstOrNull {
+                                it.type == incoming.type && it.address == incoming.address
+                            }
+                            if (existing != null) {
+                                resolverIdMap[incoming.id] = existing.id
+                            } else {
+                                val freshId = if (incoming.id in usedResolverIds) newId() else incoming.id
+                                val copy = incoming.copy(id = freshId)
+                                resolvers += copy
+                                usedResolverIds += freshId
+                                resolverIdMap[incoming.id] = freshId
+                            }
                         }
-                        if (existing != null) {
-                            resolverIdMap[incoming.id] = existing.id
-                        } else {
-                            val freshId = if (incoming.id in usedResolverIds) newId() else incoming.id
-                            val copy = incoming.copy(id = freshId)
-                            resolvers += copy
-                            usedResolverIds += freshId
-                            resolverIdMap[incoming.id] = freshId
-                        }
-                    }
 
                     val usedProfileIds = s.profiles.map { it.id }.toMutableSet()
                     val usedNames = s.profiles.map { it.name }.toMutableSet()

@@ -52,7 +52,7 @@ type ResolverConfig struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Address string `json:"address"`
-	Type    string `json:"type"` // udp | dot | doh
+	Type    string `json:"type"` // udp
 }
 
 // ShareAuthConfig controls optional SOCKS5 user/pass authentication for Hotshare.
@@ -112,7 +112,6 @@ type Config struct {
 	MappedDNSAddress  string `json:"mappedDnsAddress"` // address hev's mapped DNS listens on
 	KeepAliveSeconds  int    `json:"keepAliveSeconds"`
 	KeepAliveTarget   string `json:"keepAliveTarget"`
-	UTLS              string `json:"utls"` // default | none | uTLS distribution
 	MaxConns          int    `json:"maxConns"`
 	ConnectTimeoutSec int    `json:"connectTimeoutSec"`
 	AutoReconnect     bool   `json:"autoReconnect"`
@@ -226,9 +225,6 @@ func (c *Config) applyDefaults() {
 	if c.KeepAliveTarget == "" || !strings.Contains(c.KeepAliveTarget, ":") {
 		c.KeepAliveTarget = "1.1.1.1:443"
 	}
-	if strings.TrimSpace(c.UTLS) == "" {
-		c.UTLS = "default"
-	}
 	if c.MaxConns <= 0 {
 		c.MaxConns = 512
 	}
@@ -303,6 +299,15 @@ func (c *Config) validate() error {
 			return fmt.Errorf("duplicate clone id %q", c.Clones[i].ID)
 		}
 		seen[c.Clones[i].ID] = true
+		for _, resolver := range c.Clones[i].Resolvers {
+			if resolver.Type != "udp" {
+				return fmt.Errorf(
+					"clone %q has unsupported resolver type %q; only udp is supported",
+					c.Clones[i].ID,
+					resolver.Type,
+				)
+			}
+		}
 	}
 	if _, err := url.Parse("http://" + net.JoinHostPort(c.SocksHost, strconv.Itoa(c.SocksPort))); err != nil {
 		return fmt.Errorf("invalid socks address: %w", err)
@@ -380,17 +385,9 @@ func normalizeResolver(r ResolverConfig) ResolverConfig {
 		r.Name = r.Address
 	}
 	switch r.Type {
-	case "udp", "dot":
+	case "udp":
 		if !strings.Contains(r.Address, ":") {
-			if r.Type == "dot" {
-				r.Address = net.JoinHostPort(r.Address, "853")
-			} else {
-				r.Address = net.JoinHostPort(r.Address, "53")
-			}
-		}
-	case "doh":
-		if !strings.Contains(r.Address, "://") {
-			r.Address = "https://" + r.Address
+			r.Address = net.JoinHostPort(r.Address, "53")
 		}
 	}
 	return r
@@ -503,7 +500,6 @@ func (c Config) transportFingerprint() string {
 		KCPNoDelay           bool
 		DNSPollIntervalMs    int
 		DNSMaxPollIntervalMs int
-		UTLS                 string
 	}{
 		SendBufferKB:         c.SendBufferKB,
 		RecvBufferKB:         c.RecvBufferKB,
@@ -513,7 +509,6 @@ func (c Config) transportFingerprint() string {
 		KCPNoDelay:           c.KCPNoDelay,
 		DNSPollIntervalMs:    c.DNSPollIntervalMs,
 		DNSMaxPollIntervalMs: c.DNSMaxPollIntervalMs,
-		UTLS:                 c.UTLS,
 	}
 	data, _ := json.Marshal(payload)
 	sum := sha256.Sum256(data)

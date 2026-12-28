@@ -58,11 +58,27 @@ data class ResolverEntry(
     val id: String = newId(),
     val name: String = "",
     val address: String = "",
-    /** udp | dot | doh */
+    /** udp */
     val type: String = "udp",
     val enabled: Boolean = true,
     val preset: Boolean = false,
 )
+
+private val retiredResolverPresetIds = setOf(
+    "preset-cloudflare-udp",
+    "preset-quad9-udp",
+    "preset-adguard-udp",
+)
+
+private val retiredResolverPresetAddresses = setOf(
+    "1.1.1.1:53",
+    "9.9.9.9:53",
+    "94.140.14.14:53",
+)
+
+fun ResolverEntry.isSupportedResolver(): Boolean =
+    type.equals("udp", ignoreCase = true) &&
+        !(preset && (id in retiredResolverPresetIds || address in retiredResolverPresetAddresses))
 
 @Serializable
 data class ShareSettings(
@@ -125,8 +141,6 @@ data class AppSettings(
     val mainConnectionTimeoutSec: Int = 60,
     val dns1: String = "8.8.8.8",
     val dns2: String = "8.8.4.4",
-    /** dnstt TLS camouflage for DoH/DoT: "default" (uTLS) or "none" (Go TLS). */
-    val utls: String = "default",
     val logLevel: String = "info",
     val maxConns: Int = 512,
     val autoReconnect: Boolean = true,
@@ -197,30 +211,9 @@ data class AppBackup(
 
 fun defaultResolvers(): List<ResolverEntry> = listOf(
     ResolverEntry(
-        id = "preset-cloudflare-udp",
-        name = "Cloudflare",
-        address = "1.1.1.1:53",
-        type = "udp",
-        preset = true,
-    ),
-    ResolverEntry(
         id = "preset-google-udp",
         name = "Google",
         address = "8.8.8.8:53",
-        type = "udp",
-        preset = true,
-    ),
-    ResolverEntry(
-        id = "preset-quad9-udp",
-        name = "Quad9",
-        address = "9.9.9.9:53",
-        type = "udp",
-        preset = true,
-    ),
-    ResolverEntry(
-        id = "preset-adguard-udp",
-        name = "AdGuard",
-        address = "94.140.14.14:53",
         type = "udp",
         preset = true,
     ),
@@ -250,20 +243,6 @@ fun defaultResolvers(): List<ResolverEntry> = listOf(
         name = "GLO 4",
         address = "10.159.83.82:53",
         type = "udp",
-        preset = true,
-    ),
-    ResolverEntry(
-        id = "preset-cloudflare-dot",
-        name = "Cloudflare DoT",
-        address = "1.1.1.1:853",
-        type = "dot",
-        preset = true,
-    ),
-    ResolverEntry(
-        id = "preset-cloudflare-doh",
-        name = "Cloudflare DoH",
-        address = "https://cloudflare-dns.com/dns-query",
-        type = "doh",
         preset = true,
     ),
 )

@@ -53,9 +53,9 @@ private inner class Protector : SocketProtector {
 ```
 
 Every outbound socket is created with a `net.Dialer.Control` hook (or the
-dnstt client `Options.Control`) that invokes it, so tunneled DNS/DoT/DoH never
-loop back into the TUN device. The app package is excluded from the VPN, so
-resolver and DoH host-name lookups may use the Android system resolver.
+dnstt client `Options.Control`) that invokes it, so tunneled DNS never loops
+back into the TUN device. The app package is excluded from the VPN, so resolver
+host-name lookups may use the Android system resolver.
 
 ## Clone lifecycle
 
@@ -96,7 +96,7 @@ Disabled ──enable──▶ Connecting ──ok──▶ Healthy
    * absent from new config → stop only that clone;
    * new id → start a new clone.
 4. Compare the global transport fingerprint (buffers, SSH cipher, TCP_NODELAY,
-   KCP mode, connect timeout, DNS polling, uTLS). A change recycles every clone
+   KCP mode, connect timeout, DNS polling). A change recycles every clone
    because these values are read when a session is built.
 5. Rebind SOCKS/UDPGW listeners only when their ports/host changed.
 6. Return a report (`kept`, `restarted`, `started`, `removed`, `socksRebound`).

@@ -2,18 +2,15 @@ package dnsttclient
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	utls "github.com/refraction-networking/utls"
 	"github.com/xtaci/kcp-go/v5"
 	"github.com/xtaci/smux"
 	"www.bamsoftware.com/git/dnstt.git/dns"
@@ -29,10 +26,6 @@ const (
 	// handshakeTimeout bounds the Noise handshake. KCP itself retransmits, so
 	// without this a dead resolver could keep a clone in Connecting forever.
 	handshakeTimeout = 45 * time.Second
-
-	// DefaultUTLSDistribution is the fingerprint distribution used by
-	// dnstt-client when -utls is not specified.
-	DefaultUTLSDistribution = "4*random,3*Firefox_120,1*Firefox_105,3*Chrome_120,1*Chrome_102,1*iOS_14,1*iOS_13"
 )
 
 // Options describes one dnstt tunnel endpoint. The caller builds a fresh
@@ -46,25 +39,19 @@ type Options struct {
 	// leading "0x" is tolerated.
 	PublicKey string
 
-	// ResolverType is "udp", "dot" or "doh".
+	// ResolverType must be "udp".
 	ResolverType string
 
-	// ResolverAddr is host:port for udp/dot and the full URL for doh.
+	// ResolverAddr is a UDP DNS server in host:port form.
 	ResolverAddr string
-
-	// UTLS selects the TLS fingerprint distribution for DoH/DoT. "default"
-	// or an empty string uses DefaultUTLSDistribution, "none" uses the
-	// standard Go TLS stack, and any other value is parsed by the upstream
-	// weighted-list syntax (for example "3*Firefox,1*Chrome").
-	UTLS string
 
 	// Control is VpnService.protect for every outbound socket.
 	Control func(network, address string, c syscall.RawConn) error
 
-	// Resolver resolves resolver host names and DoH hosts. When nil, the Go
-	// default resolver is used. The Android caller leaves it nil because the
-	// app package is excluded from the VPN; outbound tunnel sockets are still
-	// protected through Control.
+	// Resolver resolves resolver host names. When nil, the Go default resolver
+	// is used. The Android caller leaves it nil because the app package is
+	// excluded from the VPN; outbound tunnel sockets are still protected through
+	// Control.
 	Resolver *net.Resolver
 
 	// Logf receives transport logs. Optional.
@@ -75,9 +62,6 @@ type Options struct {
 	// defaults.
 	SendBufferBytes int
 	RecvBufferBytes int
-
-	// TCPNoDelay disables Nagle on DoT/DoH sockets.
-	TCPNoDelay bool
 
 	// KCPNoDelay selects the low-latency KCP profile (fast retransmit) instead
 	// of the upstream compatibility profile.
@@ -140,75 +124,24 @@ func Dial(ctx context.Context, opts Options) (*Tunnel, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid public key: %w", err)
 	}
-	fingerprint, err := resolveUTLS(opts.UTLS)
-	if err != nil {
-		return nil, fmt.Errorf("utls: %w", err)
-	}
-
-	control := chainSocketControl(opts.Control, opts)
-	dialer := &net.Dialer{Control: control}
-	if opts.Resolver != nil {
-		dialer.Resolver = opts.Resolver
-	}
-
-	var (
-		transport  net.PacketConn
-		remoteAddr net.Addr
-	)
-
-	switch strings.ToLower(strings.TrimSpace(opts.ResolverType)) {
-	case "udp":
-		addr, err := resolveUDPAddr(ctx, opts.Resolver, opts.ResolverAddr)
-		if err != nil {
-			return nil, err
-		}
-		var lc net.ListenConfig
-		lc.Control = control
-		pc, err := lc.ListenPacket(ctx, "udp", ":0")
-		if err != nil {
-			return nil, fmt.Errorf("open udp resolver socket: %w", err)
-		}
-		tuneUDPBuffers(pc, opts)
-		transport = pc
-		remoteAddr = addr
-
-	case "dot":
-		dialTLS := func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if fingerprint == nil {
-				d := &tls.Dialer{NetDialer: dialer}
-				return d.DialContext(ctx, network, addr)
-			}
-			return utlsDialContext(ctx, network, addr, nil, fingerprint, dialer)
-		}
-		pc, err := NewTLSPacketConn(ctx, opts.ResolverAddr, dialTLS, opts.Logf)
-		if err != nil {
-			return nil, fmt.Errorf("dot %s: %w", opts.ResolverAddr, err)
-		}
-		transport = pc
-		remoteAddr = turbotunnel.DummyAddr{}
-
-	case "doh":
-		var rt http.RoundTripper
-		if fingerprint == nil {
-			tr := http.DefaultTransport.(*http.Transport).Clone()
-			tr.Proxy = nil // match dnstt-client: no environment proxy
-			tr.DialContext = dialer.DialContext
-			rt = tr
-		} else {
-			rt = NewUTLSRoundTripper(nil, fingerprint, dialer)
-		}
-		pc, err := NewHTTPPacketConn(ctx, rt, opts.ResolverAddr, 32, opts.Logf)
-		if err != nil {
-			return nil, fmt.Errorf("doh %s: %w", opts.ResolverAddr, err)
-		}
-		transport = pc
-		remoteAddr = turbotunnel.DummyAddr{}
-
-	default:
+	if !strings.EqualFold(strings.TrimSpace(opts.ResolverType), "udp") {
 		return nil, fmt.Errorf("unsupported resolver type %q", opts.ResolverType)
 	}
 
-	dnsConn := NewDNSPacketConn(transport, remoteAddr, domain, opts.Logf, opts.DNSPollInterval, opts.DNSMaxPollInterval)
+	control := chainSocketControl(opts.Control, opts)
+	addr, err := resolveUDPAddr(ctx, opts.Resolver, opts.ResolverAddr)
+	if err != nil {
+		return nil, err
+	}
+	var lc net.ListenConfig
+	lc.Control = control
+	transport, err := lc.ListenPacket(ctx, "udp", ":0")
+	if err != nil {
+		return nil, fmt.Errorf("open udp resolver socket: %w", err)
+	}
+	tuneUDPBuffers(transport, opts)
+
+	dnsConn := NewDNSPacketConn(transport, addr, domain, opts.Logf, opts.DNSPollInterval, opts.DNSMaxPollInterval)
 
 	mtu := dnsNameCapacity(domain) - 8 - 1 - numPadding - 1 // clientid + padding length prefix + padding + data length prefix
 	if mtu < 80 {
@@ -216,7 +149,7 @@ func Dial(ctx context.Context, opts Options) (*Tunnel, error) {
 		return nil, fmt.Errorf("domain %s leaves only %d bytes for tunnel payload", domain, mtu)
 	}
 
-	conn, err := kcp.NewConn2(remoteAddr, nil, 0, 0, dnsConn)
+	conn, err := kcp.NewConn2(addr, nil, 0, 0, dnsConn)
 	if err != nil {
 		_ = dnsConn.Close()
 		return nil, fmt.Errorf("kcp session: %w", err)
@@ -329,24 +262,8 @@ func (t *Tunnel) Close() error {
 	return t.closeErr
 }
 
-func resolveUTLS(spec string) (id *utls.ClientHelloID, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			id, err = nil, fmt.Errorf("invalid uTLS distribution: %v", r)
-		}
-	}()
-	switch strings.ToLower(strings.TrimSpace(spec)) {
-	case "", "default":
-		spec = DefaultUTLSDistribution
-	case "none", "off", "disabled":
-		return nil, nil
-	}
-	return sampleUTLSDistribution(spec)
-}
-
-// chainSocketControl composes the VpnService protect callback with optional
-// TCP_NODELAY and send/receive buffer tuning. Options are applied at socket
-// creation so they also cover uTLS, DoT and HTTP/2 sockets.
+// chainSocketControl composes the VpnService protect callback with send/receive
+// buffer tuning. Options are applied when the protected UDP socket is created.
 func chainSocketControl(base func(network, address string, c syscall.RawConn) error, opts Options) func(network, address string, c syscall.RawConn) error {
 	return func(network, address string, c syscall.RawConn) error {
 		if base != nil {
@@ -358,9 +275,6 @@ func chainSocketControl(base func(network, address string, c syscall.RawConn) er
 			return nil
 		}
 		return c.Control(func(fd uintptr) {
-			if strings.HasPrefix(network, "tcp") && opts.TCPNoDelay {
-				_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_NODELAY, 1)
-			}
 			if opts.SendBufferBytes > 0 {
 				_ = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_SNDBUF, opts.SendBufferBytes)
 			}

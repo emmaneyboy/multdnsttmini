@@ -308,7 +308,6 @@ fun ResolverDialog(
     val base = initial ?: ResolverEntry(type = "udp")
     var name by remember(initial) { mutableStateOf(base.name) }
     var address by remember(initial) { mutableStateOf(base.address) }
-    var type by remember(initial) { mutableStateOf(base.type) }
     var enabled by remember(initial) { mutableStateOf(base.enabled) }
 
     AlertDialog(
@@ -316,34 +315,13 @@ fun ResolverDialog(
         title = { Text(if (initial == null) "New resolver" else "Edit resolver") },
         text = {
             DialogColumn {
-                LabeledField("Name", name, { name = it }, placeholder = "Cloudflare")
-                SectionLabel("Protocol")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf("udp" to "UDP", "dot" to "DoT", "doh" to "DoH").forEach { (value, label) ->
-                        FilterChip(
-                            selected = type == value,
-                            onClick = { type = value },
-                            modifier = Modifier.weight(1f),
-                            label = {
-                                Text(label, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
-                            },
-                        )
-                    }
-                }
+                LabeledField("Name", name, { name = it }, placeholder = "Google")
                 LabeledField(
                     "Endpoint",
                     address,
                     { address = it },
-                    placeholder = when (type) {
-                        "doh" -> "https://cloudflare-dns.com/dns-query"
-                        "dot" -> "1.1.1.1:853"
-                        else -> "1.1.1.1:53"
-                    },
-                    supportingText = when (type) {
-                        "doh" -> "Full DoH URL (RFC 8484)"
-                        "dot" -> "host:853"
-                        else -> "host:53"
-                    },
+                    placeholder = "8.8.8.8:53",
+                    supportingText = "UDP DNS server address and port",
                 )
                 LabeledSwitch("Enabled", "Disabled resolvers are never assigned", enabled, { enabled = it })
             }
@@ -356,7 +334,7 @@ fun ResolverDialog(
                         base.copy(
                             name = name.trim().ifBlank { address.trim() },
                             address = address.trim(),
-                            type = type,
+                            type = "udp",
                             enabled = enabled,
                         ),
                     )

@@ -6,13 +6,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.NetworkCheck
@@ -32,8 +32,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.data.model.BalancerProfile
 import com.emmaneyboy.multdnstt.data.model.Strategy
@@ -43,7 +44,6 @@ import com.emmaneyboy.multdnstt.ui.components.LabeledField
 import com.emmaneyboy.multdnstt.ui.components.SectionCard
 import com.emmaneyboy.multdnstt.ui.components.LoadingState
 import com.emmaneyboy.multdnstt.ui.components.StateChip
-import com.emmaneyboy.multdnstt.util.BatteryOptimization
 import com.emmaneyboy.multdnstt.util.formatCount
 import com.emmaneyboy.multdnstt.util.formatRtt
 import java.util.Locale
@@ -55,10 +55,8 @@ fun DiagnosticsScreen(vm: MainViewModel) {
     val pinging by vm.pinging.collectAsStateWithLifecycle()
     val resolversProbing by vm.resolversProbing.collectAsStateWithLifecycle()
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
-    val context = LocalContext.current
 
     var target by remember { mutableStateOf(state.settings.keepAliveTarget) }
-    val batteryIgnored = remember { BatteryOptimization.isIgnoring(context) }
     val snapshot = telemetry.engine
 
     LazyColumn(
@@ -348,15 +346,42 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                 if (udpgw.lastError.isNotBlank()) {
                     Text(udpgw.lastError, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 }
-                udpgw.clones.forEach { clone ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        StateChip(clone.health)
-                        Spacer(Modifier.width(8.dp))
-                        Text(clone.name, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                        if (clone.verifiedAtMs > 0) Text("verified", style = MaterialTheme.typography.labelSmall)
-                    }
-                    if (clone.lastError.isNotBlank()) {
-                        Text(clone.lastError, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                if (udpgw.clones.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 216.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        udpgw.clones.forEach { clone ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    StateChip(clone.health)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        clone.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                    )
+                                    if (clone.verifiedAtMs > 0) Text("verified", style = MaterialTheme.typography.labelSmall)
+                                }
+                                if (clone.lastError.isNotBlank()) {
+                                    Text(
+                                        clone.lastError,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 when (udpgw.health) {
@@ -383,36 +408,6 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-        }
-
-        item {
-            SectionCard(title = "Battery optimisation") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.BatteryChargingFull, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (batteryIgnored) "MultDnstt Mini is exempt from battery optimisation" else "Battery optimisation is active — background clones may be frozen",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        runCatching { context.startActivity(BatteryOptimization.requestIgnoreIntent(context)) }
-                            .onFailure { runCatching { context.startActivity(BatteryOptimization.settingsIntent()) } }
-                    }) { Text("Request exemption") }
-                    OutlinedButton(onClick = {
-                        runCatching { context.startActivity(BatteryOptimization.settingsIntent()) }
-                    }) { Text("Settings") }
-                }
-                BatteryOptimization.tips.forEach { tip ->
-                    Text(
-                        "• $tip",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
         }
 

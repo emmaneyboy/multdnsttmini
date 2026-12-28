@@ -11,6 +11,7 @@ import com.emmaneyboy.multdnstt.data.model.Profile
 import com.emmaneyboy.multdnstt.data.model.ProfileExport
 import com.emmaneyboy.multdnstt.data.model.ResolverEntry
 import com.emmaneyboy.multdnstt.data.model.defaultResolvers
+import com.emmaneyboy.multdnstt.data.model.isSupportedResolver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,8 +63,19 @@ class AppRepository(context: Context) {
             val restored = raw?.let {
                 runCatching { json.decodeFromString<AppState>(it) }.getOrNull()
             }
-            val initial = (restored ?: AppState()).let { state ->
-                if (state.resolvers.isEmpty()) state.copy(resolvers = defaultResolvers()) else state
+            val initial = normalizeResolvers(restored ?: AppState())
+            val removedResolverCount = restored?.resolvers?.count { !it.isSupportedResolver() } ?: 0
+            if (restored != null && initial != restored) {
+                appContext.multdnsttStore.edit { stored ->
+                    stored[stateKey] = json.encodeToString(AppState.serializer(), initial)
+                }
+                if (removedResolverCount > 0) {
+                    LogRepository.local(
+                        "warn",
+                        "config",
+                        "Removed $removedResolverCount unsupported or retired resolver(s); UDP presets are Google and GLO 1-4.",
+                    )
+                }
             }
             _state.value = initial
             loaded = true
@@ -87,11 +99,26 @@ class AppRepository(context: Context) {
     suspend fun replaceState(state: AppState) {
         ensureLoaded()
         mutex.withLock {
-            _state.value = state
+            val normalized = normalizeResolvers(state)
+            _state.value = normalized
             appContext.multdnsttStore.edit { prefs ->
-                prefs[stateKey] = json.encodeToString(AppState.serializer(), state)
+                prefs[stateKey] = json.encodeToString(AppState.serializer(), normalized)
             }
         }
+    }
+
+    private fun normalizeResolvers(state: AppState): AppState {
+        val resolvers = state.resolvers.filter { it.isSupportedResolver() }.map { it.copy(type = "udp") }
+        val resolverIds = resolvers.mapTo(mutableSetOf()) { it.id }
+        return state.copy(
+            resolvers = resolvers.ifEmpty { defaultResolvers() },
+            profiles = state.profiles.map { profile ->
+                profile.copy(resolverIds = profile.resolverIds.filter { it in resolverIds })
+            },
+            clones = state.clones.map { clone ->
+                clone.copy(resolverIds = clone.resolverIds.filter { it in resolverIds })
+            },
+        )
     }
 
     /** Pretty JSON containing only the given profiles. */

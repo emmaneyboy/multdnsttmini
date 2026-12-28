@@ -118,7 +118,6 @@ object EngineConfigFactory {
             reconnectCooldownSec = s.reconnectCooldownSec.coerceIn(5, 600),
             preserveDegradedTunnel = s.preserveDegradedTunnel,
             mainConnectionTimeoutSec = s.mainConnectionTimeoutSec.coerceIn(10, 600),
-            utls = s.utls.ifBlank { "default" },
             maxConns = s.maxConns.coerceIn(16, 4096),
             connectTimeoutSec = s.connectTimeoutSec.coerceIn(5, 300),
             autoReconnect = s.autoReconnect,
