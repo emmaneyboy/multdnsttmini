@@ -554,6 +554,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun moveResolver(id: String, moveUp: Boolean) {
+        persist("Resolver fallback order updated") { s ->
+            val fromIndex = s.resolvers.indexOfFirst { it.id == id }
+            val toIndex = fromIndex + (if (moveUp) -1 else 1)
+            if (fromIndex < 0 || toIndex !in s.resolvers.indices) {
+                s
+            } else {
+                s.copy(
+                    resolvers = s.resolvers.toMutableList().apply {
+                        add(toIndex, removeAt(fromIndex))
+                    },
+                )
+            }
+        }
+    }
+
     fun addPresets(entries: List<ResolverEntry>) {
         val existingKeys = repo.state.value.resolvers.map { it.type + "|" + it.address }.toSet()
         val addCount = entries
@@ -699,7 +715,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // diagnostics
     // ---------------------------------------------------------------------
 
-    fun runPing(target: String) {
+    fun runPing(target: String, cloneId: String? = null) {
         if (_pinging.value) return
         if (EngineHolder.current() == null) {
             message("Connect the VPN before running diagnostics")
@@ -711,9 +727,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val report = withContext(Dispatchers.IO) {
                     EngineHolder.ping(
                         PingRequest(
+                            cloneId = cloneId.orEmpty(),
                             target = target.trim(),
                             timeoutMs = 8000,
-                            includeResolvers = true,
+                            includeResolvers = cloneId == null,
                         ),
                     )
                 }

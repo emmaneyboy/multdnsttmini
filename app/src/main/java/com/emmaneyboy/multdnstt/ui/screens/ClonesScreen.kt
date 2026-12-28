@@ -70,6 +70,7 @@ import com.emmaneyboy.multdnstt.util.formatRtt
 fun ClonesScreen(vm: MainViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
+    val pinging by vm.pinging.collectAsStateWithLifecycle()
     val snapshots = telemetry.engine.clones.associateBy { it.id }
     val resolverHealth = telemetry.engine.resolvers.associateBy { it.address }
     val resolved = remember(state) { EngineConfigFactory.resolve(state).associateBy { it.spec.id } }
@@ -214,6 +215,8 @@ fun ClonesScreen(vm: MainViewModel) {
                     onDuplicate = { vm.duplicateClone(spec.id) },
                     onShuffleResolver = { vm.reshuffleCloneResolver(spec.id) },
                     onRecover = { vm.recoverClone(spec.id) },
+                    onPing = { vm.runPing(state.settings.keepAliveTarget, spec.id) },
+                    pinging = pinging,
                 )
             }
         }
@@ -281,6 +284,8 @@ private fun CloneCard(
     onDuplicate: () -> Unit,
     onShuffleResolver: () -> Unit,
     onRecover: () -> Unit,
+    onPing: () -> Unit,
+    pinging: Boolean,
 ) {
     val state = snapshot?.state ?: if (spec.enabled) "stopped" else "disabled"
     CloneCardSurface(
@@ -376,6 +381,15 @@ private fun CloneCard(
                         modifier = Modifier.size(20.dp),
                     )
                 }
+            }
+            OutlinedButton(
+                onClick = onPing,
+                enabled = !pinging,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Ping clone", maxLines = 1)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onShuffleResolver, modifier = Modifier.weight(1f)) {

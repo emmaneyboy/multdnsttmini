@@ -32,9 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryChargingFull
@@ -421,13 +419,9 @@ fun DashboardScreen(
                     )
                 } else {
                     val sorted = clones.sortedBy { it.name }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 320.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        sorted.forEachIndexed { index, clone ->
+                    val preview = sorted.take(4)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        preview.forEachIndexed { index, clone ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -460,9 +454,17 @@ fun DashboardScreen(
                                     )
                                 }
                             }
-                            if (index < sorted.lastIndex) {
+                            if (index < preview.lastIndex) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                             }
+                        }
+                        if (sorted.size > preview.size) {
+                            Text(
+                                "${sorted.size - preview.size} more clones",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
                         }
                     }
                 }

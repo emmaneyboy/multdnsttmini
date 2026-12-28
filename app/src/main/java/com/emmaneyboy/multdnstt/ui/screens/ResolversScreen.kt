@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Edit
@@ -86,7 +88,7 @@ fun ResolversScreen(vm: MainViewModel) {
         item {
             SectionCard(
                 title = "Reusable resolver list",
-                subtitle = "DoH, DoT and plain UDP. Assign any number of resolvers to a clone.",
+                subtitle = "Order sets the default fallback sequence; clone and profile assignments keep their own order.",
             ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -243,6 +245,29 @@ fun ResolversScreen(vm: MainViewModel) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
+                            val resolverIndex = state.resolvers.indexOfFirst { it.id == resolver.id }
+                            IconButton(
+                                enabled = resolverIndex > 0,
+                                onClick = { vm.moveResolver(resolver.id, moveUp = true) },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.ArrowUpward,
+                                    contentDescription = "Move resolver up",
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            IconButton(
+                                enabled = resolverIndex in 0 until state.resolvers.lastIndex,
+                                onClick = { vm.moveResolver(resolver.id, moveUp = false) },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.ArrowDownward,
+                                    contentDescription = "Move resolver down",
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                             IconButton(onClick = { editing = resolver }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.Edit, contentDescription = "Edit", modifier = Modifier.size(20.dp))
                             }
