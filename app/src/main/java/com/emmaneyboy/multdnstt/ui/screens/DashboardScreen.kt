@@ -346,20 +346,20 @@ fun DashboardScreen(
                 SpeedChart(samples = speedHistory)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatTile(
+                    StatCard(
                         "Healthy",
                         "${snapshot.healthy}/${snapshot.active}",
                         Modifier.weight(1f),
                         secondary = "clones",
                     )
-                    StatTile(
+                    StatCard(
                         "Sessions",
                         formatCount(snapshot.activeConns),
                         Modifier.weight(1f),
                         secondary = "of ${formatCount(snapshot.totalConns)} total",
                         accent = MaterialTheme.colorScheme.secondary,
                     )
-                    StatTile(
+                    StatCard(
                         "UDP pin",
                         snapshot.udpgw.pinnedCloneName.ifBlank { "Idle" },
                         Modifier.weight(1f),
