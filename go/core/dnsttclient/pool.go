@@ -146,6 +146,13 @@ func newPoolPacketConn(ctx context.Context, opts Options, control func(network, 
 			_ = t.conn.Close()
 		}
 	}
+	// One unusable resolver must not stop the tunnel: skip it and keep the
+	// rest. Dialling fails only when no resolver at all can be opened.
+	var skipErr error
+	skip := func(address string, err error) {
+		skipErr = err
+		emit(opts.Logf, "warn", "resolver pool skipping %s: %v", address, err)
+	}
 	for _, target := range opts.Resolvers {
 		if len(pc.targets) >= maxPoolTargets {
 			break
@@ -154,8 +161,8 @@ func newPoolPacketConn(ctx context.Context, opts Options, control func(network, 
 			if target.Type == "" {
 				target.Type = "udp"
 			} else {
-				cleanup()
-				return nil, nil, fmt.Errorf("unsupported resolver type %q in pool", target.Type)
+				skip(target.Address, fmt.Errorf("unsupported resolver type %q in pool", target.Type))
+				continue
 			}
 		}
 		key := target.Key
@@ -166,17 +173,19 @@ func newPoolPacketConn(ctx context.Context, opts Options, control func(network, 
 		if _, exists := pc.targets[key]; exists {
 			continue
 		}
-		addr, err := resolveUDPAddr(poolCtx, opts.Resolver, target.Address)
+		lookupCtx, lookupCancel := context.WithTimeout(poolCtx, 3*time.Second)
+		addr, err := resolveUDPAddr(lookupCtx, opts.Resolver, target.Address)
+		lookupCancel()
 		if err != nil {
-			cleanup()
-			return nil, nil, err
+			skip(target.Address, err)
+			continue
 		}
 		var lc net.ListenConfig
 		lc.Control = control
 		conn, err := lc.ListenPacket(poolCtx, "udp", ":0")
 		if err != nil {
-			cleanup()
-			return nil, nil, fmt.Errorf("open udp resolver socket for %s: %w", target.Address, err)
+			skip(target.Address, fmt.Errorf("open udp resolver socket: %w", err))
+			continue
 		}
 		tuneUDPBuffers(conn, opts)
 		pc.targets[key] = &poolTarget{target: target, addr: addr, conn: conn}
@@ -184,6 +193,9 @@ func newPoolPacketConn(ctx context.Context, opts Options, control func(network, 
 	}
 	if len(pc.targets) == 0 {
 		cleanup()
+		if skipErr != nil {
+			return nil, nil, fmt.Errorf("no valid resolvers for multi-resolver transport: %w", skipErr)
+		}
 		return nil, nil, errors.New("no valid resolvers for multi-resolver transport")
 	}
 	first := pc.targets[pc.order[0]]

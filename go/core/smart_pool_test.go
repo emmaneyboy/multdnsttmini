@@ -294,10 +294,13 @@ func TestSmartPoolBackoffCapacityAndRecovery(t *testing.T) {
 	e.resolvers.mu.Lock()
 	initialCap := e.resolvers.stats[key].smart.capacityQPS
 	e.resolvers.mu.Unlock()
-	e.resolvers.smartReport(key, 0, dnsttclient.QueryRateLimited)
+	// Sustained pressure, not a single reply, benches a resolver.
+	for i := 0; i < 4; i++ {
+		e.resolvers.smartReport(key, 0, dnsttclient.QueryRateLimited)
+	}
 
 	snap := e.resolvers.smartSnapshot()
-	if snap.Backoff != 1 || snap.Backend != "backing_off" || snap.RateLimited != 1 {
+	if snap.Backoff != 1 || snap.Backend != "backing_off" || snap.RateLimited != 4 {
 		t.Fatalf("unexpected snapshot after rate limit: %+v", snap)
 	}
 	e.resolvers.mu.Lock()

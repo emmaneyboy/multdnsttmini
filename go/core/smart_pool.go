@@ -13,13 +13,17 @@ import (
 // Capacity learning and scoring constants for the smart resolver pool.
 const (
 	smartInitialCapacityQPS = 10.0
-	smartMinCapacityQPS     = 0.5
+	smartMinCapacityQPS     = 2.0
 	smartMaxCapacityQPS     = 500.0
 	smartCapacityBurstSec   = 2.0
 	smartPressureHalfLife   = 15 * time.Second
 	smartOutcomeAlpha       = 0.15
 	smartRTTAlpha           = 0.2
-	smartMaxBackoff         = 120 * time.Second
+	smartMaxBackoff         = 30 * time.Second
+	// One lost packet or SERVFAIL is normal on a DNS tunnel. A resolver is
+	// only benched after this much recent pressure AND a poor success rate.
+	smartPressureThreshold = 3.0
+	smartFailingSuccess    = 0.6
 	smartPreferredBias      = 1.5
 )
 
@@ -35,6 +39,7 @@ type smartResolverState struct {
 	bucketSecond    int64
 	bucketCount     int
 	lastCapAdjust   time.Time
+	lastCapCut      time.Time
 
 	// Quality estimators.
 	ewmaSuccess     float64
@@ -323,6 +328,11 @@ func (p *resolverPool) smartLatencyFactorLocked(st *resolverStats) float64 {
 
 func (p *resolverPool) smartEnterBackoffLocked(st *resolverStats, now time.Time, reason string, base time.Duration) {
 	sm := &st.smart
+	// Queries already in flight keep failing after a backoff starts. They
+	// are the same incident and must not double the delay again.
+	if now.Before(sm.backoffUntil) {
+		return
+	}
 	if base <= 0 {
 		base = 15 * time.Second
 	}
@@ -345,6 +355,31 @@ func (p *resolverPool) smartEnterBackoffLocked(st *resolverStats, now time.Time,
 	}
 }
 
+// smartCutCapacityLocked applies a multiplicative decrease at most once per
+// second, so a burst of failures from one window is counted as one event.
+func smartCutCapacityLocked(sm *smartResolverState, now time.Time, factor float64) {
+	if !sm.lastCapCut.IsZero() && now.Sub(sm.lastCapCut) < time.Second {
+		return
+	}
+	sm.lastCapCut = now
+	sm.capacityQPS = math.Max(smartMinCapacityQPS, sm.capacityQPS*factor)
+}
+
+func (p *resolverPool) smartRateLimitLocked(st *resolverStats, now time.Time) {
+	sm := &st.smart
+	sm.rateLimitRecent = math.Min(4, sm.rateLimitRecent+1)
+	sm.rateLimitTotal++
+	sm.lastRateLimit = now
+	sm.ewmaSuccess *= 0.85
+	sm.tokens -= 1
+	p.smartRateLimited++
+	smartCutCapacityLocked(sm, now, 0.7)
+	// Slightly under the threshold to allow for decay between replies.
+	if sm.rateLimitRecent >= smartPressureThreshold-0.5 && sm.ewmaSuccess < smartFailingSuccess {
+		p.smartEnterBackoffLocked(st, now, "rate_limited", p.recoveryCooldownLocked())
+	}
+}
+
 func (p *resolverPool) smartRecoverLocked(st *resolverStats, now time.Time) {
 	sm := &st.smart
 	restored := math.Min(sm.peakCapacityQPS, math.Max(smartInitialCapacityQPS*0.5, sm.capacityQPS*1.5))
@@ -355,8 +390,11 @@ func (p *resolverPool) smartRecoverLocked(st *resolverStats, now time.Time) {
 	sm.cooldownReason = ""
 	sm.probeFailures = 0
 	sm.tokens = math.Max(sm.tokens, math.Min(4, sm.capacityQPS))
-	sm.rateLimitRecent *= 0.25
-	sm.timeoutsRecent *= 0.5
+	// A recovered resolver starts with a clean slate, otherwise old errors
+	// keep it "degraded" and starved of the traffic that would clear them.
+	sm.rateLimitRecent = 0
+	sm.timeoutsRecent = 0
+	sm.ewmaSuccess = math.Max(sm.ewmaSuccess, 0.9)
 	if p.eng != nil && p.eng.logs != nil {
 		p.eng.logs.infof("smart-pool", "resolver %s recovered; capacity restored to %.1f qps", st.cfg.Name, sm.capacityQPS)
 	}
@@ -372,16 +410,7 @@ func (p *resolverPool) smartApplyOutcomeLocked(st *resolverStats, now time.Time,
 		return
 	}
 	if outcome == dnsttclient.QueryRateLimitSignal {
-		if sm.rateLimitRecent < 1 {
-			sm.rateLimitRecent = 1
-		}
-		sm.rateLimitRecent = math.Min(4, sm.rateLimitRecent+0.5)
-		sm.rateLimitTotal++
-		sm.lastRateLimit = now
-		p.smartRateLimited++
-		if sm.backoffUntil.IsZero() || now.After(sm.backoffUntil) {
-			p.smartEnterBackoffLocked(st, now, "rate_limited", p.recoveryCooldownLocked())
-		}
+		p.smartRateLimitLocked(st, now)
 		return
 	}
 	if sm.inflight > 0 {
@@ -415,23 +444,16 @@ func (p *resolverPool) smartApplyOutcomeLocked(st *resolverStats, now time.Time,
 		}
 	case dnsttclient.QueryRateLimited:
 		sm.smartFailures++
-		sm.rateLimitTotal++
-		sm.rateLimitRecent += 1
-		sm.lastRateLimit = now
-		sm.ewmaSuccess *= 0.8
-		sm.capacityQPS = math.Max(smartMinCapacityQPS, sm.capacityQPS*0.5)
-		sm.tokens = math.Min(sm.tokens, 0) - 1
-		p.smartRateLimited++
-		p.smartEnterBackoffLocked(st, now, "rate_limited", p.recoveryCooldownLocked())
+		p.smartRateLimitLocked(st, now)
 	case dnsttclient.QueryTimeout:
 		sm.smartFailures++
 		sm.timeoutTotal++
 		sm.timeoutsRecent += 1
 		sm.ewmaSuccess *= 0.9
-		sm.capacityQPS = math.Max(smartMinCapacityQPS, sm.capacityQPS*0.9)
-		sm.tokens = math.Min(sm.tokens, 0) - 0.5
+		smartCutCapacityLocked(sm, now, 0.9)
+		sm.tokens -= 0.5
 		p.smartTimeouts++
-		if sm.timeoutsRecent >= 3 && sm.ewmaSuccess < 0.6 {
+		if sm.timeoutsRecent >= smartPressureThreshold && sm.ewmaSuccess < smartFailingSuccess {
 			base := p.recoveryCooldownLocked() / 2
 			if base < 2*time.Second {
 				base = 2 * time.Second
@@ -899,8 +921,9 @@ func (p *resolverPool) smartPlan(req smartPlanRequest) []ResolverConfig {
 	if p.smartCfg.Mode == SmartModePerClone && len(req.Assigned) > 0 {
 		preferredKey = resolverKey(req.Assigned[0])
 	}
-	cands = p.smartRankCandidatesLocked(cands, preferredKey, p.smartCfg.MaxConcurrent, now)
+	// Drop benched resolvers first so healthy spares can take their slots.
 	cands = p.smartEligibleLocked(cands, now)
+	cands = p.smartRankCandidatesLocked(cands, preferredKey, p.smartCfg.MaxConcurrent, now)
 	if len(cands) == 0 {
 		return nil
 	}
@@ -987,8 +1010,6 @@ func (p *resolverPool) smartSnapshot() SmartPoolSnapshot {
 	if !p.smartLastDecisionAt.IsZero() {
 		snap.LastDecisionMs = p.smartLastDecisionAt.UnixMilli()
 	}
-	anyBackoff := false
-	anyActivePressure := false
 	for _, key := range p.order {
 		st := p.stats[key]
 		if st == nil {
@@ -999,28 +1020,19 @@ func (p *resolverPool) smartSnapshot() SmartPoolSnapshot {
 		case "healthy":
 			snap.Healthy++
 			snap.Active++
-		case "degraded":
+		case "degraded", "recovering":
 			snap.Degraded++
 			snap.Active++
-			anyActivePressure = true
-		case "recovering":
-			snap.Degraded++
-			snap.Active++
-			anyActivePressure = true
 		case "backoff":
 			snap.Backoff++
-			anyBackoff = true
 		case "unknown":
 			snap.Active++
-		}
-		if st.smart.rateLimitRecent >= 0.4 || st.smart.timeoutsRecent >= 0.75 {
-			anyActivePressure = true
 		}
 	}
 	switch {
 	case !cfg.Enabled:
 		snap.Backend = "disabled"
-	case anyBackoff || anyActivePressure:
+	case snap.Backoff > 0 && snap.Active == 0:
 		snap.Backend = "backing_off"
 	case snap.Queries == 0:
 		snap.Backend = "idle"
