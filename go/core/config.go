@@ -40,17 +40,23 @@ const (
 )
 
 // SmartPoolConfig controls the live resolver pool that distributes individual
-// DNS queries across resolvers. Only Enabled changes the transport shape and is
-// part of transportFingerprint; the remaining fields are live policy.
+// DNS queries across resolvers. In Smart Pool Only builds Enabled is always
+// forced to true; the field is kept in the wire format so older configuration
+// documents remain readable. Only Mode is part of transportFingerprint; the
+// remaining fields are live policy.
 type SmartPoolConfig struct {
-	Enabled             bool   `json:"enabled"`
-	Mode                string `json:"mode"`       // per_clone | shared
-	Strategy            string `json:"strategy"`   // auto | round_robin | lowest_latency | weighted
-	MaxConcurrent       int    `json:"maxConcurrent"`
-	QueryDuplication    int    `json:"queryDuplication"`
-	ProbeIntervalSec    int    `json:"probeIntervalSec"`
-	RecoveryCooldownSec int    `json:"recoveryCooldownSec"`
-	RecoverySuccesses   int    `json:"recoverySuccesses"`
+	Enabled                  bool    `json:"enabled"`
+	Mode                     string  `json:"mode"`     // per_clone | shared
+	Strategy                 string  `json:"strategy"` // auto | round_robin | lowest_latency | weighted
+	MaxConcurrent            int     `json:"maxConcurrent"` // max concurrent queries per resolver
+	QueryDuplication         int     `json:"queryDuplication"`
+	InitialCapacityQPS       float64 `json:"initialCapacityQps"`
+	MinCapacityQPS           float64 `json:"minCapacityQps"`
+	MaxCapacityQPS           float64 `json:"maxCapacityQps"`
+	ProbeIntervalSec         int     `json:"probeIntervalSec"`
+	DegradedProbeIntervalSec int     `json:"degradedProbeIntervalSec"`
+	RecoveryCooldownSec      int     `json:"recoveryCooldownSec"`
+	RecoverySuccesses        int     `json:"recoverySuccesses"`
 }
 
 // Connection stability defaults. These are the policy defaults used when a
@@ -144,7 +150,6 @@ type Config struct {
 	ConnectTimeoutSec int    `json:"connectTimeoutSec"`
 	AutoReconnect     bool   `json:"autoReconnect"`
 	LogLevel          string `json:"logLevel"`
-	QuickProbeOnConnect bool `json:"quickProbeOnConnect"`
 
 	// Advanced connection stability. All fields are optional in JSON so
 	// existing configuration files keep the defaults below. These are live
@@ -183,7 +188,6 @@ func defaultConfig() Config {
 	return Config{
 		Strategy:             StrategyAdaptive,
 		BalancerProfile:      BalancerBalanced,
-		QuickProbeOnConnect:  true,
 		Share:                ShareConfig{HTTPEnabled: true},
 		SendBufferKB:         1024,
 		RecvBufferKB:         4096,
@@ -195,13 +199,18 @@ func defaultConfig() Config {
 		DNSPollIntervalMs:    500,
 		DNSMaxPollIntervalMs: 10000,
 		SmartPool: SmartPoolConfig{
-			Mode:                SmartModePerClone,
-			Strategy:            SmartStrategyAuto,
-			MaxConcurrent:       8,
-			QueryDuplication:    1,
-			ProbeIntervalSec:    20,
-			RecoveryCooldownSec: 15,
-			RecoverySuccesses:   2,
+			Enabled:                  true,
+			Mode:                     SmartModePerClone,
+			Strategy:                 SmartStrategyAuto,
+			MaxConcurrent:            8,
+			QueryDuplication:         1,
+			InitialCapacityQPS:       smartInitialCapacityQPS,
+			MinCapacityQPS:           smartMinCapacityQPS,
+			MaxCapacityQPS:           smartMaxCapacityQPS,
+			ProbeIntervalSec:         20,
+			DegradedProbeIntervalSec: 5,
+			RecoveryCooldownSec:      15,
+			RecoverySuccesses:        2,
 		},
 
 		HealthCheckTimeoutSec:              defaultHealthCheckTimeoutSec,
@@ -334,6 +343,9 @@ func (c *Config) applyDefaults() {
 }
 
 func (s *SmartPoolConfig) normalize() {
+	// Smart Pool Only: this build has no legacy resolver selection path, so the
+	// pool is permanently enabled even if an older JSON document says false.
+	s.Enabled = true
 	s.Mode = normalizeSmartPoolMode(s.Mode)
 	s.Strategy = normalizeSmartPoolStrategy(s.Strategy)
 	if s.MaxConcurrent <= 0 {
@@ -344,10 +356,29 @@ func (s *SmartPoolConfig) normalize() {
 		s.QueryDuplication = 1
 	}
 	s.QueryDuplication = clampInt(s.QueryDuplication, 1, 3)
+	if s.InitialCapacityQPS <= 0 {
+		s.InitialCapacityQPS = smartInitialCapacityQPS
+	}
+	if s.MinCapacityQPS <= 0 {
+		s.MinCapacityQPS = smartMinCapacityQPS
+	}
+	if s.MaxCapacityQPS <= 0 {
+		s.MaxCapacityQPS = smartMaxCapacityQPS
+	}
+	s.MinCapacityQPS = clampFloat(s.MinCapacityQPS, 0.1, 100000)
+	if s.MaxCapacityQPS < s.MinCapacityQPS {
+		s.MaxCapacityQPS = s.MinCapacityQPS
+	}
+	s.MaxCapacityQPS = clampFloat(s.MaxCapacityQPS, s.MinCapacityQPS, 100000)
+	s.InitialCapacityQPS = clampFloat(s.InitialCapacityQPS, s.MinCapacityQPS, s.MaxCapacityQPS)
 	if s.ProbeIntervalSec <= 0 {
 		s.ProbeIntervalSec = 20
 	}
 	s.ProbeIntervalSec = clampInt(s.ProbeIntervalSec, 5, 300)
+	if s.DegradedProbeIntervalSec <= 0 {
+		s.DegradedProbeIntervalSec = 5
+	}
+	s.DegradedProbeIntervalSec = clampInt(s.DegradedProbeIntervalSec, 5, 300)
 	if s.RecoveryCooldownSec <= 0 {
 		s.RecoveryCooldownSec = 15
 	}
@@ -369,13 +400,10 @@ func normalizeSmartPoolMode(mode string) string {
 	}
 }
 
-// effectiveSmartPoolMode is included in the transport fingerprint only while
-// the pool is enabled; changing the mode swaps each tunnel's socket candidate
-// set, so those tunnels must be rebuilt. Other smart-pool fields are live.
+// effectiveSmartPoolMode is included in the transport fingerprint because
+// changing the mode swaps each tunnel's socket candidate set, so those tunnels
+// must be rebuilt. Other smart-pool fields are live.
 func effectiveSmartPoolMode(s SmartPoolConfig) string {
-	if !s.Enabled {
-		return ""
-	}
 	return s.Mode
 }
 
@@ -384,7 +412,7 @@ func effectiveSmartPoolMode(s SmartPoolConfig) string {
 // its protected socket on the next reconcile. Clone-local resolver changes
 // are already covered by fingerprintClone.
 func (c Config) effectiveSmartPoolResolvers() string {
-	if !c.SmartPool.Enabled || c.SmartPool.Mode != SmartModeShared {
+	if c.SmartPool.Mode != SmartModeShared {
 		return ""
 	}
 	keys := make([]string, 0, len(c.Resolvers))
@@ -662,7 +690,7 @@ func (c Config) transportFingerprint() string {
 		KCPNoDelay:           c.KCPNoDelay,
 		DNSPollIntervalMs:    c.DNSPollIntervalMs,
 		DNSMaxPollIntervalMs: c.DNSMaxPollIntervalMs,
-		SmartPoolEnabled:     c.SmartPool.Enabled,
+		SmartPoolEnabled:     true,
 		SmartPoolMode:        effectiveSmartPoolMode(c.SmartPool),
 		SmartPoolResolvers:   c.effectiveSmartPoolResolvers(),
 	}
@@ -753,13 +781,6 @@ func (c CloneConfig) effectiveSSHAddr() string {
 	return net.JoinHostPort(host, strconv.Itoa(c.SSHPort))
 }
 
-// resolverFor returns the resolver for a zero-based attempt: the first
-// connection uses Resolvers[0] (the clone's preferred resolver) and later
-// reconnects rotate through the remaining pool when an attempt fails.
-func (c CloneConfig) resolverFor(attempt uint64) *ResolverConfig {
-	if len(c.Resolvers) == 0 {
-		return nil
-	}
-	r := c.Resolvers[int(attempt%uint64(len(c.Resolvers)))]
-	return &r
-}
+// legacyResolverSelectionEnabled is permanently false in Smart Pool Only
+// builds. All DNS query distribution must go through the smart resolver pool.
+const legacyResolverSelectionEnabled = false

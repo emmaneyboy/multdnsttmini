@@ -24,7 +24,6 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -50,7 +49,6 @@ import com.emmaneyboy.multdnstt.data.model.CloneSpec
 import com.emmaneyboy.multdnstt.data.model.Profile
 import com.emmaneyboy.multdnstt.engine.CloneSnapshot
 import com.emmaneyboy.multdnstt.engine.EngineConfigFactory
-import com.emmaneyboy.multdnstt.engine.ResolverSnapshot
 import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.ConfirmDialog
 import com.emmaneyboy.multdnstt.ui.components.CloneCard as CloneCardSurface
@@ -72,7 +70,6 @@ fun ClonesScreen(vm: MainViewModel) {
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
     val pinging by vm.pinging.collectAsStateWithLifecycle()
     val snapshots = telemetry.engine.clones.associateBy { it.id }
-    val resolverHealth = telemetry.engine.resolvers.associateBy { it.address }
     val resolved = remember(state) { EngineConfigFactory.resolve(state).associateBy { it.spec.id } }
 
     var showAdd by remember { mutableStateOf(false) }
@@ -199,21 +196,18 @@ fun ClonesScreen(vm: MainViewModel) {
                 CloneCard(
                     spec = spec,
                     snapshot = snapshot,
-                    resolverHealth = resolverHealth[snapshot?.resolver.orEmpty()],
                     profileName = info?.profile?.name ?: "missing profile",
                     domain = info?.domain.orEmpty(),
                     resolverNames = info?.resolvers
                         ?.takeIf { it.isNotEmpty() }
                         ?.let { resolvers ->
-                            val preferred = resolvers.first().name.ifBlank { resolvers.first().address }
-                            if (resolvers.size > 1) "$preferred +${resolvers.size - 1} fallback" else preferred
+                            resolvers.joinToString(", ") { it.name.ifBlank { it.address } }
                         }
                         .orEmpty(),
                     onToggle = { vm.setCloneEnabled(spec.id, it) },
                     onEdit = { editing = spec },
                     onDelete = { deleting = spec },
                     onDuplicate = { vm.duplicateClone(spec.id) },
-                    onShuffleResolver = { vm.reshuffleCloneResolver(spec.id) },
                     onRecover = { vm.recoverClone(spec.id) },
                     onPing = { vm.runPing(state.settings.keepAliveTarget, spec.id) },
                     pinging = pinging,
@@ -274,7 +268,6 @@ fun ClonesScreen(vm: MainViewModel) {
 private fun CloneCard(
     spec: CloneSpec,
     snapshot: CloneSnapshot?,
-    resolverHealth: ResolverSnapshot?,
     profileName: String,
     domain: String,
     resolverNames: String,
@@ -282,7 +275,6 @@ private fun CloneCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onDuplicate: () -> Unit,
-    onShuffleResolver: () -> Unit,
     onRecover: () -> Unit,
     onPing: () -> Unit,
     pinging: Boolean,
@@ -332,23 +324,21 @@ private fun CloneCard(
 
             if (resolverNames.isNotBlank()) {
                 Text(
-                    resolverNames,
+                    "Pool candidates: $resolverNames",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (resolverHealth != null) {
-                Text(
-                    "resolver ${resolverHealth.state} · score ${resolverHealth.score} · RTT ${formatRtt(resolverHealth.rttMs)}" +
-                        " · fail ${resolverHealth.failures} (timeouts ${resolverHealth.timeouts})",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (resolverHealth.state == "healthy") {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.error
-                    },
-                )
-            }
+            Text(
+                "Pool contribution: ${snapshot?.poolQueries ?: 0} queries · capacity usage " +
+                    String.format(
+                        java.util.Locale.US,
+                        "%.0f%%",
+                        (snapshot?.poolCapacityUsage ?: 0.0) * 100.0,
+                    ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
 
             val lastError = snapshot?.lastError.orEmpty()
             if (lastError.isNotBlank()) {
@@ -391,17 +381,10 @@ private fun CloneCard(
                 Spacer(Modifier.width(6.dp))
                 Text("Ping clone", maxLines = 1)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onShuffleResolver, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Filled.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Shuffle resolver", maxLines = 1)
-                }
-                OutlinedButton(onClick = onRecover, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Recover", maxLines = 1)
-                }
+            OutlinedButton(onClick = onRecover, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Recover", maxLines = 1)
             }
         }
     }

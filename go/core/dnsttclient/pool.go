@@ -71,8 +71,9 @@ type pendingDNS struct {
 	sentAt  time.Time
 	targets []ResolverTarget
 	// reserved is the subset of targets the policy reserved capacity for.
-	// Safety-net fallback targets (when the policy returns nothing) are sent
-	// but never reported back so accounting cannot underflow.
+	// Unreserved safety-net targets are no longer emitted in Smart Pool Only
+	// builds; keeping the flag lets accounting ignore any reportable target
+	// without underflowing in-flight counters.
 	reserved []ResolverTarget
 }
 
@@ -107,7 +108,6 @@ type poolPacketConn struct {
 	wg        sync.WaitGroup
 
 	attempt atomic.Uint64
-	rr      atomic.Uint64
 
 	mu        sync.Mutex
 	idCounter uint16
@@ -434,10 +434,10 @@ func (p *poolPacketConn) WriteTo(query []byte, _ net.Addr) (int, error) {
 		p.policy.ReportQuery(t, 0, QueryShadowed)
 	}
 	if len(targets) == 0 {
-		// Safety net: never stall the tunnel if the policy has no candidate.
-		// This target was not reserved by the policy, so reserved stays empty.
-		idx := int(p.rr.Add(1)-1) % len(p.order)
-		targets = append(targets, p.targets[p.order[idx]])
+		// Smart Pool Only: never fall back to a sequential/single resolver.
+		// The caller receives an error and the tunnel retries through the
+		// pool policy on the next query.
+		return 0, errors.New("smart resolver pool returned no usable target")
 	}
 
 	wire := query

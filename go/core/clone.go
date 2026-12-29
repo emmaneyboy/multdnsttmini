@@ -100,7 +100,6 @@ type clone struct {
 	activeConns atomic.Int64
 	opening     atomic.Int64 // channels currently being dialled
 	totalConns  atomic.Int64
-	attempt     atomic.Uint64
 	lastSuccess atomic.Int64 // UnixNano of the last successful direct-tcpip dial
 
 	rateMu     sync.Mutex
@@ -415,15 +414,13 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 	if strings.TrimSpace(c.cfg.PublicKey) == "" {
 		return nil, errors.New("profile has no dnstt public key")
 	}
-	// Zero-based attempt: the first connection uses the resolver pool's
-	// scored/spread choice (with optional quick probe-on-connect); reconnects
-	// immediately rotate away from failed or cooling-down resolvers.
-	attempt := c.attempt.Add(1) - 1
-	resolver := c.engine.pickResolver(c, attempt, ctx)
-	if resolver == nil {
-		return nil, errors.New("no enabled resolvers assigned to this clone")
+	// Smart Pool Only: every query is planned by the resolver pool. There is
+	// no single-preferred-resolver or sequential fallback path anymore.
+	targets, policy := c.engine.resolvers.smartTransportFor(c)
+	if len(targets) == 0 || policy == nil {
+		return nil, errors.New("no resolvers available in the Smart Resolver Pool for this clone")
 	}
-	resolverKeyValue := resolverKey(*resolver)
+	logicalResolver := targets[0]
 
 	logf := func(level, format string, args ...any) {
 		c.logf(level, "dnstt: "+format, args...)
@@ -436,11 +433,13 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 	opts := dnsttclient.Options{
 		Domain:       c.cfg.Domain,
 		PublicKey:    c.cfg.PublicKey,
-		ResolverType: resolver.Type,
-		ResolverAddr: resolver.Address,
+		ResolverType: logicalResolver.Type,
+		ResolverAddr: logicalResolver.Address,
+		Resolvers:    targets,
+		QueryPolicy:  policy,
 		Control:      c.engine.control,
 		// The app package is excluded from the VPN, so host-name resolution
-		// may use the Android system resolver. The tunnel's UDP socket is
+		// may use the Android system resolver. The tunnel's UDP sockets are
 		// protected by Control.
 		Resolver:           nil,
 		Logf:               logf,
@@ -451,26 +450,13 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 		DNSPollInterval:    time.Duration(cfg.DNSPollIntervalMs) * time.Millisecond,
 		DNSMaxPollInterval: time.Duration(cfg.DNSMaxPollIntervalMs) * time.Millisecond,
 	}
-	if c.engine.resolvers != nil {
-		opts.Resolvers, opts.QueryPolicy = c.engine.resolvers.smartTransportFor(c)
-	}
-	dialStart := time.Now()
 	tunnel, err := dnsttclient.Dial(ctx, opts)
 	if err != nil {
-		if c.engine.resolvers != nil {
-			c.engine.resolvers.recordFailure(resolverKeyValue, err, isTimeoutError(err, ctx))
-		}
-		return nil, fmt.Errorf("dnstt %s via %q: %w", resolver.Type, resolver.Name, err)
-	}
-	if c.engine.resolvers != nil {
-		c.engine.resolvers.recordSuccess(resolverKeyValue, time.Since(dialStart))
+		return nil, fmt.Errorf("dnstt smart pool via %d resolver(s): %w", len(targets), err)
 	}
 
 	stream, err := tunnel.OpenStream()
 	if err != nil {
-		if c.engine.resolvers != nil {
-			c.engine.resolvers.recordSoftFailure(resolverKeyValue, err)
-		}
 		_ = tunnel.Close()
 		return nil, fmt.Errorf("open dnstt stream: %w", err)
 	}
@@ -486,8 +472,8 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 		ssh:         sshClient,
 		tunnel:      tunnel,
 		stream:      stream,
-		resolver:    resolver.Address,
-		resolverKey: resolverKeyValue,
+		resolver:    "smart-pool",
+		resolverKey: "",
 	}, nil
 }
 

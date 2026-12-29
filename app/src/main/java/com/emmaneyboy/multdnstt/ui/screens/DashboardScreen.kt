@@ -76,6 +76,7 @@ import com.emmaneyboy.multdnstt.util.formatRate
 import com.emmaneyboy.multdnstt.util.formatRtt
 import com.emmaneyboy.multdnstt.util.stateLabel
 import com.emmaneyboy.multdnstt.vpn.VpnState
+import java.util.Locale
 
 @Composable
 fun DashboardScreen(
@@ -374,62 +375,68 @@ fun DashboardScreen(
             }
         }
 
-        if (snapshot.smartPool.enabled || state.settings.smartPool.enabled) {
-            item {
-                val pool = snapshot.smartPool
-                SectionCard(
-                    title = "Smart Resolver Pool",
-                    subtitle = if (pool.enabled) {
-                        "${SmartPoolMode.fromWire(pool.mode).label} · ${SmartPoolStrategy.fromWire(pool.strategy).label}"
-                    } else {
-                        "Enabled in settings — waiting for the engine to start"
-                    },
-                    action = {
-                        StateChip(if (pool.enabled) pool.backend.ifBlank { "idle" } else "idle")
-                    },
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StatCard(
-                            "Pool size",
-                            "${pool.active}/${pool.total}",
-                            Modifier.weight(1f),
-                            secondary = "active / total resolvers",
-                        )
-                        StatCard(
-                            "Healthy",
-                            pool.healthy.toString(),
-                            Modifier.weight(1f),
-                            secondary = "${pool.degraded} degraded · ${pool.backoff} backoff",
-                        )
-                        StatCard(
-                            "Queries",
-                            formatCount(pool.queries),
-                            Modifier.weight(1f),
-                            secondary = "${formatCount(pool.duplicated)} duplicated",
-                        )
-                    }
+        item {
+            val pool = snapshot.smartPool
+            SectionCard(
+                title = "Smart Resolver Pool",
+                subtitle = "${SmartPoolMode.fromWire(pool.mode).label} · ${SmartPoolStrategy.fromWire(pool.strategy).label} · always on",
+                action = {
+                    StateChip(pool.backend.ifBlank { "idle" })
+                },
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatCard(
+                        "Active / Total",
+                        "${pool.active}/${pool.total}",
+                        Modifier.weight(1f),
+                        secondary = "pool resolvers",
+                    )
+                    StatCard(
+                        "Healthy",
+                        pool.healthy.toString(),
+                        Modifier.weight(1f),
+                        secondary = "${pool.degraded} degraded · ${pool.backoff} backoff",
+                    )
+                    StatCard(
+                        "Queries",
+                        formatCount(pool.queries),
+                        Modifier.weight(1f),
+                        secondary = "${formatCount(pool.duplicated)} duplicated",
+                    )
+                }
+                if (pool.bestResolver.isNotBlank() || pool.worstResolver.isNotBlank()) {
                     Text(
-                        "Rate-limited ${formatCount(pool.rateLimited)} · timeouts ${formatCount(pool.timeouts)} · " +
-                            "duplication ×${pool.queryDuplication} · max ${pool.maxConcurrent} concurrent",
+                        "Best: ${pool.bestResolver.ifBlank { "—" }} " +
+                            "(${String.format(Locale.US, "%.1f", pool.bestScore)}) · " +
+                            "Worst: ${pool.worstResolver.ifBlank { "—" }} " +
+                            "(${String.format(Locale.US, "%.1f", pool.worstScore)})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    "Rate-limited ${formatCount(pool.rateLimited)} · timeouts ${formatCount(pool.timeouts)} · " +
+                        "duplication ×${pool.queryDuplication} · max ${pool.maxConcurrent} in-flight / resolver",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (pool.backend == "backing_off") {
+                    Text(
+                        "Every resolver is cooling down; the pool still serves from the least-bad one while background probes test recovery.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+                if (pool.lastDecision.isNotBlank()) {
+                    Text(
+                        pool.lastDecision,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    if (pool.backend == "backing_off") {
-                        Text(
-                            "A resolver is rate-limited or failing probes; its share is reduced and it is probed in the background before recovering.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.tertiary,
-                        )
-                    }
-                    if (pool.lastDecision.isNotBlank()) {
-                        Text(
-                            pool.lastDecision,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
             }
         }
@@ -474,6 +481,14 @@ fun DashboardScreen(
                                     )
                                     Text(
                                         "${clone.resolver.ifBlank { "—" }} · ${formatRtt(clone.latencyMs)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "pool ${formatCount(clone.poolQueries)} q · capacity " +
+                                            "${String.format(Locale.US, "%.0f%%", clone.poolCapacityUsage * 100.0)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,

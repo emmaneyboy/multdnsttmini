@@ -90,6 +90,9 @@ object EngineConfigFactory {
         val s = state.settings
         val socksPort = s.socksPort.coerceIn(1024, 65535)
         val shareAuthMode = if (s.share.authMode == "userpass") "userpass" else "none"
+        val minCapacity = s.smartPool.minCapacityQps.coerceIn(1, 100000)
+        val maxCapacity = s.smartPool.maxCapacityQps.coerceIn(minCapacity, 100000)
+        val initialCapacity = s.smartPool.initialCapacityQps.coerceIn(minCapacity, maxCapacity)
         val config = EngineConfig(
             strategy = s.strategy,
             balancerProfile = s.balancerProfile,
@@ -132,16 +135,19 @@ object EngineConfigFactory {
             tcpNoDelay = s.tcpNoDelay,
             maxReconnect = s.maxReconnect.coerceIn(0, 1000),
             kcpNoDelay = s.kcpNoDelay,
-            quickProbeOnConnect = s.quickResolverProbe,
             dnsPollIntervalMs = s.dnsPollIntervalMs.coerceIn(100, 5000),
             dnsMaxPollIntervalMs = s.dnsMaxPollIntervalMs.coerceIn(1000, 60000),
             smartPool = EngineSmartPool(
-                enabled = s.smartPool.enabled,
+                enabled = true,
                 mode = SmartPoolMode.fromWire(s.smartPool.mode).wire,
                 strategy = SmartPoolStrategy.fromWire(s.smartPool.strategy).wire,
                 maxConcurrent = s.smartPool.maxConcurrent.coerceIn(1, 32),
                 queryDuplication = s.smartPool.queryDuplication.coerceIn(1, 3),
+                initialCapacityQps = initialCapacity,
+                minCapacityQps = minCapacity,
+                maxCapacityQps = maxCapacity,
                 probeIntervalSec = s.smartPool.probeIntervalSec.coerceIn(5, 300),
+                degradedProbeIntervalSec = s.smartPool.degradedProbeIntervalSec.coerceIn(5, 300),
                 recoveryCooldownSec = s.smartPool.recoveryCooldownSec.coerceIn(5, 600),
                 recoverySuccesses = s.smartPool.recoverySuccesses.coerceIn(1, 10),
             ),

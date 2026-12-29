@@ -73,9 +73,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pinging = MutableStateFlow(false)
     val pinging: StateFlow<Boolean> = _pinging.asStateFlow()
 
-    private val _resolversProbing = MutableStateFlow(false)
-    val resolversProbing: StateFlow<Boolean> = _resolversProbing.asStateFlow()
-
     private val _hotshareAddress = MutableStateFlow<HotshareAddress?>(null)
     val hotshareAddress: StateFlow<HotshareAddress?> = _hotshareAddress.asStateFlow()
 
@@ -384,12 +381,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persist(label) { s ->
             val profile = s.profiles.firstOrNull { it.id == profileId } ?: return@persist s
             val existing = s.clones.count { it.profileId == profileId }
-            val picks = distributedResolverPicks(resolverPool(s, profile), count)
+            val pool = resolverPool(s, profile)
             val fresh = (1..count).map { index ->
                 CloneSpec(
                     name = "${profile.name} #${existing + index}",
                     profileId = profileId,
-                    resolverIds = picks[index - 1],
+                    resolverIds = pool,
                 )
             }
             s.copy(
@@ -400,8 +397,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Resolvers a new clone may use: the profile's enabled assignment when it
-     * has one, otherwise every enabled resolver on the device.
+     * Resolvers a new clone may use as pool candidates: the profile's enabled
+     * assignment when it has one, otherwise every enabled resolver on the device.
      */
     private fun resolverPool(state: AppState, profile: Profile?): List<String> {
         val enabled = state.resolvers.filter { it.enabled }.map { it.id }.toSet()
@@ -411,23 +408,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .orEmpty()
         return fromProfile.ifEmpty { enabled.toList() }
     }
-
-    /**
-     * Assigns one preferred resolver per clone from a shuffled pool, so N
-     * clones prefer different resolvers, while keeping the rest of the pool
-     * as ordered fallbacks so a slow resolver can be escaped on reconnect.
-     */
-    private fun distributedResolverPicks(pool: List<String>, count: Int): List<List<String>> {
-        if (pool.isEmpty()) return List(count) { emptyList() }
-        val shuffled = pool.shuffled()
-        return List(count) { index ->
-            preferredResolverOrder(pool, shuffled[index % shuffled.size])
-        }
-    }
-
-    /** Preferred resolver first, then the remaining pool as fallbacks. */
-    private fun preferredResolverOrder(pool: List<String>, preferred: String): List<String> =
-        listOf(preferred) + pool.filterNot { it == preferred }
 
     fun addClonesFromActive(count: Int) {
         val active = repo.state.value.activeProfileId
@@ -486,35 +466,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return candidate
     }
 
-    /**
-     * Reassigns a single clone to another random resolver from its profile's
-     * pool (the current one is avoided when an alternative exists). The old
-     * resolver stays in the pool as a fallback.
-     */
-    fun reshuffleCloneResolver(id: String) {
-        val snapshot = repo.state.value
-        val clone = snapshot.clones.firstOrNull { it.id == id } ?: return
-        val profile = snapshot.profiles.firstOrNull { it.id == clone.profileId }
-        val pool = resolverPool(snapshot, profile)
-        if (pool.isEmpty()) {
-            message("No enabled resolvers to assign")
-            return
-        }
-        val current = clone.resolverIds.toSet()
-        val pick = pool.filterNot { it in current }.ifEmpty { pool }.random()
-        val resolverIds = preferredResolverOrder(pool, pick)
-        val pickName = snapshot.resolvers.firstOrNull { it.id == pick }?.let { resolver ->
-            resolver.name.ifBlank { resolver.address }
-        } ?: pick
-        persist("Resolver for “${clone.name}” set to $pickName") { s ->
-            s.copy(
-                clones = s.clones.map {
-                    if (it.id == id) it.copy(resolverIds = resolverIds) else it
-                },
-            )
-        }
-    }
-
     fun setCloneEnabled(id: String, enabled: Boolean) {
         persist(if (enabled) "Clone enabled" else "Clone disabled") { s ->
             s.copy(clones = s.clones.map { if (it.id == id) it.copy(enabled = enabled) else it })
@@ -553,22 +504,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setResolverEnabled(id: String, enabled: Boolean) {
         persist(if (enabled) "Resolver enabled" else "Resolver disabled") { s ->
             s.copy(resolvers = s.resolvers.map { if (it.id == id) it.copy(enabled = enabled) else it })
-        }
-    }
-
-    fun moveResolver(id: String, moveUp: Boolean) {
-        persist("Resolver fallback order updated") { s ->
-            val fromIndex = s.resolvers.indexOfFirst { it.id == id }
-            val toIndex = fromIndex + (if (moveUp) -1 else 1)
-            if (fromIndex < 0 || toIndex !in s.resolvers.indices) {
-                s
-            } else {
-                s.copy(
-                    resolvers = s.resolvers.toMutableList().apply {
-                        add(toIndex, removeAt(fromIndex))
-                    },
-                )
-            }
         }
     }
 
@@ -748,39 +683,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 message("Diagnostics failed: ${e.message ?: "unknown error"}")
             } finally {
                 _pinging.value = false
-            }
-        }
-    }
-
-    fun reprobeResolvers() {
-        if (_resolversProbing.value) return
-        if (EngineHolder.current() == null) {
-            message("Connect the VPN before probing resolvers")
-            return
-        }
-        viewModelScope.launch {
-            _resolversProbing.value = true
-            try {
-                val report = withContext(Dispatchers.IO) {
-                    EngineHolder.ping(
-                        PingRequest(
-                            timeoutMs = 6000,
-                            includeResolvers = true,
-                            resolversOnly = true,
-                        ),
-                    )
-                }
-                if (report == null) {
-                    message("Resolver probe unavailable")
-                } else {
-                    message(report.message.ifBlank { "Resolver health refreshed" })
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                message("Resolver probe failed: ${e.message ?: "unknown error"}")
-            } finally {
-                _resolversProbing.value = false
             }
         }
     }

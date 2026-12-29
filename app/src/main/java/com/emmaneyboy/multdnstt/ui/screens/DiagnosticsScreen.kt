@@ -22,7 +22,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,7 +54,6 @@ fun DiagnosticsScreen(vm: MainViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val report by vm.pingReport.collectAsStateWithLifecycle()
     val pinging by vm.pinging.collectAsStateWithLifecycle()
-    val resolversProbing by vm.resolversProbing.collectAsStateWithLifecycle()
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
 
     var target by remember { mutableStateOf(state.settings.keepAliveTarget) }
@@ -80,32 +78,20 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                     supportingText = "SSH direct-tcpip channel is opened to this host:port through each clone",
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val primary = Icons.Filled.NetworkCheck
                     Button(
                         enabled = !pinging,
                         onClick = { vm.runPing(target) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         if (pinging) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(6.dp))
                         } else {
-                            Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(primary, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                         }
                         Text(if (pinging) "Probing…" else "Run diagnostics")
-                    }
-                    OutlinedButton(
-                        enabled = !resolversProbing,
-                        onClick = { vm.reprobeResolvers() },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        if (resolversProbing) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (resolversProbing) "Probing…" else "Re-probe resolvers")
                     }
                 }
 
@@ -125,15 +111,25 @@ fun DiagnosticsScreen(vm: MainViewModel) {
             val pool = snapshot.smartPool
             SectionCard(
                 title = "Smart Resolver Pool",
-                subtitle = "Live per-query load balancing, capacity learning and rate-limit backoff.",
-                action = { StateChip(if (pool.enabled) pool.backend.ifBlank { "idle" } else "disabled") },
+                subtitle = "Smart Pool Only: the single path for all DNS query distribution.",
+                action = { StateChip(pool.backend.ifBlank { "idle" }) },
             ) {
                 KeyValueRow("Mode", SmartPoolMode.fromWire(pool.mode).label)
                 KeyValueRow("Strategy", SmartPoolStrategy.fromWire(pool.strategy).label)
-                KeyValueRow("Backend", pool.backend.ifBlank { "unknown" })
+                KeyValueRow("State", pool.backend.ifBlank { "idle" })
                 KeyValueRow(
-                    "Pool size",
-                    "${pool.active} active / ${pool.total} total · ${pool.healthy} healthy, ${pool.degraded} degraded, ${pool.backoff} backoff",
+                    "Active / Total",
+                    "${pool.active}/${pool.total} · ${pool.healthy} healthy, ${pool.degraded} degraded, ${pool.backoff} backoff",
+                )
+                KeyValueRow(
+                    "Best resolver",
+                    if (pool.bestResolver.isBlank()) "—" else
+                        "${pool.bestResolver} (${String.format(Locale.US, "%.1f", pool.bestScore)})",
+                )
+                KeyValueRow(
+                    "Worst resolver",
+                    if (pool.worstResolver.isBlank()) "—" else
+                        "${pool.worstResolver} (${String.format(Locale.US, "%.1f", pool.worstScore)})",
                 )
                 KeyValueRow(
                     "Queries",
@@ -145,14 +141,16 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                 )
                 KeyValueRow(
                     "Policy",
-                    "dup ×${pool.queryDuplication} · max ${pool.maxConcurrent} · probe ${pool.probeIntervalSec}s · recovery ${pool.recoveryCooldownSec}s",
+                    "dup ×${pool.queryDuplication} · max ${pool.maxConcurrent} in-flight/resolver · " +
+                        "probe ${pool.probeIntervalSec}s/${pool.degradedProbeIntervalSec}s degraded · " +
+                        "recovery ${pool.recoveryCooldownSec}s",
                 )
                 if (pool.lastDecision.isNotBlank()) {
                     KeyValueRow("Last decision", pool.lastDecision)
                 }
                 if (pool.backend == "backing_off") {
                     Text(
-                        "Backoff active: degraded or rate-limited resolvers are excluded while background probes test recovery.",
+                        "All resolvers are cooling down; the pool still serves from the least-bad one while background probes test recovery.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.tertiary,
                     )
@@ -162,62 +160,72 @@ fun DiagnosticsScreen(vm: MainViewModel) {
 
         if (snapshot.resolvers.isNotEmpty()) {
             item {
-                Text("Resolver health (live)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
+                Text("Resolver pool table (live)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
             }
             items(snapshot.resolvers, key = { it.id + it.address }) { resolver ->
+                val nowMs = System.currentTimeMillis()
+                val backoffRemainingMs = if (resolver.backoffUntilMs > nowMs) {
+                    resolver.backoffUntilMs - nowMs
+                } else {
+                    0L
+                }
                 SectionCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        StateChip(resolver.state)
-                        if (resolver.poolState.isNotBlank() && snapshot.smartPool.enabled) {
-                            Spacer(Modifier.width(6.dp))
-                            StateChip(resolver.poolState)
-                        }
+                        StateChip(resolver.poolState.ifBlank { "unknown" })
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
                             Text(resolver.name.ifBlank { resolver.address }, style = MaterialTheme.typography.bodyMedium)
                             Text(
                                 "${resolver.type.uppercase()} · ${resolver.address}" +
-                                    if (resolver.global) " · global" else "",
+                                    if (resolver.global) " · global" else " · per-clone",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Text("score ${resolver.score}", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            "score " + String.format(Locale.US, "%.1f", resolver.poolScore),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                     }
                     Text(
-                        "RTT ${formatRtt(resolver.rttMs)} · success " +
-                            String.format(Locale.US, "%.0f%%", resolver.successRate * 100.0) +
-                            " · fail ${resolver.failures} (timeouts ${resolver.timeouts}, soft ${resolver.softFailures}, streak ${resolver.consecutiveFailures})",
+                        "capacity " + String.format(Locale.US, "%.1f", resolver.capacityQps) +
+                            " qps · recent " + String.format(Locale.US, "%.2f", resolver.recentQps) +
+                            " qps · in-flight ${resolver.inflight}" +
+                            " · RTT ${formatRtt(resolver.rttMs)}" +
+                            " · success " + String.format(
+                                Locale.US,
+                                "%.0f%%",
+                                (if (resolver.poolSuccessRate > 0.0) resolver.poolSuccessRate else resolver.successRate) * 100.0,
+                            ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        "queries ${formatCount(resolver.poolQueries)}" +
+                            " · ok ${formatCount(resolver.poolSuccesses)}" +
+                            " · fail ${formatCount(resolver.poolFailures)}" +
+                            " · rate-limited ${formatCount(resolver.rateLimited)}" +
+                            " · pool timeouts ${formatCount(resolver.poolTimeouts)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (snapshot.smartPool.enabled) {
-                        Text(
-                            "Pool score " + String.format(Locale.US, "%.1f", resolver.poolScore) +
-                                " · capacity " + String.format(Locale.US, "%.1f", resolver.capacityQps) +
-                                " qps · recent " + String.format(Locale.US, "%.2f", resolver.recentQps) +
-                                " qps · queries ${formatCount(resolver.poolQueries)}" +
-                                " · rate-limited ${formatCount(resolver.rateLimited)}" +
-                                " · pool timeouts ${formatCount(resolver.poolTimeouts)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        if (resolver.cooldownReason.isNotBlank()) {
-                            Text(
-                                "Backoff: ${resolver.cooldownReason}" +
-                                    if (resolver.backoffUntilMs > 0) " until ${resolver.backoffUntilMs} ms" else "",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.tertiary,
-                            )
-                        }
+                    val backoffText = if (backoffRemainingMs > 0) {
+                        "${(backoffRemainingMs + 999) / 1000}s remaining"
+                    } else {
+                        "none"
                     }
-                    if (resolver.lastError.isNotBlank()) {
-                        Text(
-                            resolver.lastError,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                    val errorText = resolver.lastError.ifBlank {
+                        resolver.cooldownReason.ifBlank { "none" }
                     }
+                    Text(
+                        "backoff $backoffText · last error $errorText",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (resolver.lastError.isNotBlank() || resolver.cooldownReason.isNotBlank()) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
                 }
             }
         }

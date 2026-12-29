@@ -80,21 +80,27 @@ fun ResolverEntry.isSupportedResolver(): Boolean =
     type.equals("udp", ignoreCase = true) &&
         !(preset && (id in retiredResolverPresetIds || address in retiredResolverPresetAddresses))
 
-/** Smart Resolver Pool policy. Safe defaults keep the feature off. */
+/** Smart Resolver Pool policy. Smart Pool Only: always enabled, never bypassed. */
 @Serializable
 data class SmartPoolSettings(
-    /** Distribute individual DNS queries across healthy resolvers. */
-    val enabled: Boolean = false,
     /** per_clone | shared */
     val mode: String = "per_clone",
     /** auto | round_robin | lowest_latency | weighted */
     val strategy: String = "auto",
-    /** Maximum resolvers active in the scored subset per tunnel. */
+    /** Maximum concurrent in-flight queries per resolver (1–32). */
     val maxConcurrent: Int = 8,
-    /** Number of resolvers that receive each query (1 = no duplication). */
+    /** Number of resolvers that receive each query (1–3). */
     val queryDuplication: Int = 1,
-    /** Background probe interval for cooling-down and fallback resolvers. */
+    /** Starting learned capacity in QPS. */
+    val initialCapacityQps: Int = 10,
+    /** Floor for multiplicative decrease in QPS. */
+    val minCapacityQps: Int = 2,
+    /** Ceiling for additive increase in QPS. */
+    val maxCapacityQps: Int = 500,
+    /** Background probe interval while resolvers are healthy (seconds). */
     val probeIntervalSec: Int = 20,
+    /** Faster background probe interval while degraded/backing off (seconds). */
+    val degradedProbeIntervalSec: Int = 5,
     /** Base cooldown before an excluded resolver is eligible for recovery. */
     val recoveryCooldownSec: Int = 15,
     /** Consecutive successful probes/queries needed before restoring full share. */
@@ -104,13 +110,13 @@ data class SmartPoolSettings(
 enum class SmartPoolMode(val wire: String, val label: String, val description: String) {
     PER_CLONE(
         "per_clone",
-        "Per-clone mini-pool",
-        "Each clone keeps its preferred resolver and bursts/fallbacks across its own resolver list",
+        "Per-clone",
+        "Each clone draws queries from its own profile resolver list; the first resolver is only a soft scoring bias",
     ),
     SHARED(
         "shared",
-        "Shared pool",
-        "Every clone draws queries from the full enabled resolver list and shares capacity scores",
+        "Shared",
+        "Every clone draws queries from the full enabled global resolver list and shares capacity scores",
     ),
     ;
 
@@ -229,15 +235,13 @@ data class AppSettings(
     val connectTimeoutSec: Int = 20,
     /** Low-latency KCP profile (fast retransmit) instead of upstream compatibility mode. */
     val kcpNoDelay: Boolean = false,
-    /** Quick direct resolver probe on first connect when several resolvers are assigned. */
-    val quickResolverProbe: Boolean = true,
     /** Initial idle downstream polling interval, in milliseconds. */
     val dnsPollIntervalMs: Int = 500,
     /** Upper bound for the exponential polling backoff, in milliseconds. */
     val dnsMaxPollIntervalMs: Int = 10000,
     /** Hotshare LAN/hotspot SOCKS5 sharing. Disabled keeps the balancer loopback-only. */
     val share: ShareSettings = ShareSettings(),
-    /** Optional live per-query Smart Resolver Pool. */
+    /** Always-on Smart Resolver Pool policy. */
     val smartPool: SmartPoolSettings = SmartPoolSettings(),
     /** all | bypass | only */
     val splitMode: String = "all",

@@ -114,8 +114,13 @@ func dnsNameCapacity(domain dns.Name) int {
 	return capacity
 }
 
-// Dial brings up a dnstt tunnel through the selected resolver. It returns after
-// the Noise handshake and the smux session are ready.
+// legacyResolverSelectionEnabled is permanently false in Smart Pool Only
+// builds. The single-resolver/simple-fallback transport is kept only as a
+// compile-time guarded reference and can never be reached at runtime.
+const legacyResolverSelectionEnabled = false
+
+// Dial brings up a dnstt tunnel through the smart resolver pool. It returns
+// after the Noise handshake and the smux session are ready.
 func Dial(ctx context.Context, opts Options) (*Tunnel, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -146,6 +151,9 @@ func Dial(ctx context.Context, opts Options) (*Tunnel, error) {
 		transport = poolConn
 		addr = logicalAddr
 	} else {
+		if !legacyResolverSelectionEnabled {
+			return nil, errors.New("smart resolver pool is required; legacy single-resolver transport is permanently disabled")
+		}
 		udpAddr, resolveErr := resolveUDPAddr(ctx, opts.Resolver, opts.ResolverAddr)
 		if resolveErr != nil {
 			return nil, resolveErr

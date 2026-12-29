@@ -411,7 +411,7 @@ func (e *Engine) rebindUDPGW() {
 	e.logs.infof("engine", "udpgw bridge reconfigured")
 }
 
-// onResolverProbed wakes clones that are waiting to connect when a fallback
+// onResolverProbed wakes clones that are waiting to connect when a pool
 // resolver recovers, and logs a non-disruptive diagnostic when an active
 // tunnel uses a resolver whose background probe failed. Resolver probe
 // failures never tear down or reconnect an active healthy/degraded tunnel.
@@ -563,6 +563,9 @@ func (e *Engine) Snapshot() string {
 	now := time.Now()
 	for _, c := range clones {
 		cs := c.snapshot(now)
+		if resolvers != nil {
+			cs.PoolQueries, cs.PoolCapacityUsage = resolvers.cloneContribution(c.cfg)
+		}
 		if udpgw != nil {
 			cs.UdpGwHealth, cs.UdpGwLastError, cs.UdpGwVerifiedAtMs = udpgw.cloneHealthSnapshot(c.cfg.ID)
 		}
@@ -630,15 +633,8 @@ func (e *Engine) RecoverClone(id string) bool {
 	return true
 }
 
-func (e *Engine) pickResolver(c *clone, attempt uint64, ctx context.Context) *ResolverConfig {
-	if e.resolvers == nil {
-		return c.cfg.resolverFor(attempt)
-	}
-	if attempt == 0 && e.config().QuickProbeOnConnect {
-		return e.resolvers.quickChoose(ctx, e, c)
-	}
-	return e.resolvers.choose(c.cfg, c.cfg.ID)
-}
+// Smart Pool Only: the legacy single-preferred-resolver picker was removed.
+// Every clone dials with pool targets + a smartQueryPolicy from smartTransportFor.
 
 // dialViaAny implements pre-stream failover: up to three distinct healthy
 // clones are tried before the SOCKS client is told the request failed.

@@ -40,18 +40,22 @@ func TestSmartPoolConfigDefaultsNormalizationAndFingerprint(t *testing.T) {
 		t.Fatalf("parseConfig defaults: %v", err)
 	}
 	sp := cfg.SmartPool
-	if sp.Enabled ||
+	if !sp.Enabled ||
 		sp.Mode != SmartModePerClone ||
 		sp.Strategy != SmartStrategyAuto ||
 		sp.MaxConcurrent != 8 ||
 		sp.QueryDuplication != 1 ||
+		sp.InitialCapacityQPS != 10 ||
+		sp.MinCapacityQPS != 2 ||
+		sp.MaxCapacityQPS != 500 ||
 		sp.ProbeIntervalSec != 20 ||
+		sp.DegradedProbeIntervalSec != 5 ||
 		sp.RecoveryCooldownSec != 15 ||
 		sp.RecoverySuccesses != 2 {
 		t.Fatalf("unexpected smart pool defaults: %+v", sp)
 	}
 
-	norm, err := parseConfig(`{"smartPool":{"enabled":true,"mode":"global","strategy":"rr","maxConcurrent":999,"queryDuplication":9,"probeIntervalSec":1,"recoveryCooldownSec":1,"recoverySuccesses":99},"clones":[]}`)
+	norm, err := parseConfig(`{"smartPool":{"enabled":false,"mode":"global","strategy":"rr","maxConcurrent":999,"queryDuplication":9,"initialCapacityQps":9999,"minCapacityQps":1,"maxCapacityQps":100,"probeIntervalSec":1,"degradedProbeIntervalSec":1,"recoveryCooldownSec":1,"recoverySuccesses":99},"clones":[]}`)
 	if err != nil {
 		t.Fatalf("parseConfig smart pool: %v", err)
 	}
@@ -61,10 +65,14 @@ func TestSmartPoolConfigDefaultsNormalizationAndFingerprint(t *testing.T) {
 		sp.Strategy != SmartStrategyRoundRobin ||
 		sp.MaxConcurrent != 32 ||
 		sp.QueryDuplication != 3 ||
+		sp.InitialCapacityQPS != 100 ||
+		sp.MinCapacityQPS != 1 ||
+		sp.MaxCapacityQPS != 100 ||
 		sp.ProbeIntervalSec != 5 ||
+		sp.DegradedProbeIntervalSec != 5 ||
 		sp.RecoveryCooldownSec != 5 ||
 		sp.RecoverySuccesses != 10 {
-		t.Fatalf("smart pool not normalized/clamped: %+v", sp)
+		t.Fatalf("smart pool not normalized/clamped or forced enabled: %+v", sp)
 	}
 
 	aliases := map[string]string{
@@ -103,40 +111,27 @@ func TestSmartPoolConfigDefaultsNormalizationAndFingerprint(t *testing.T) {
 	}}
 	base.Resolvers = []ResolverConfig{smartTestResolver("g1", "9.9.9.9:53")}
 
-	// Policy fields and the mode of a disabled pool are live: no restart.
-	liveDisabled := base
-	liveDisabled.SmartPool.Mode = SmartModeShared
-	liveDisabled.SmartPool.Strategy = SmartStrategyWeighted
-	liveDisabled.SmartPool.MaxConcurrent = 3
-	liveDisabled.SmartPool.QueryDuplication = 2
-	liveDisabled.SmartPool.ProbeIntervalSec = 7
-	liveDisabled.SmartPool.RecoveryCooldownSec = 30
-	liveDisabled.SmartPool.RecoverySuccesses = 4
-	if base.transportFingerprint() != liveDisabled.transportFingerprint() {
-		t.Fatal("disabled smart-pool policy must not alter transport fingerprint")
-	}
-
-	enabled := base
-	enabled.SmartPool.Enabled = true
-	if base.transportFingerprint() == enabled.transportFingerprint() {
-		t.Fatal("enabling smart pool must alter transport fingerprint")
-	}
-
-	liveEnabled := enabled
-	liveEnabled.SmartPool.Strategy = SmartStrategyWeighted
-	liveEnabled.SmartPool.MaxConcurrent = 3
-	liveEnabled.SmartPool.QueryDuplication = 2
-	liveEnabled.SmartPool.ProbeIntervalSec = 7
-	liveEnabled.SmartPool.RecoveryCooldownSec = 30
-	liveEnabled.SmartPool.RecoverySuccesses = 4
-	if enabled.transportFingerprint() != liveEnabled.transportFingerprint() {
+	// Policy fields are live and must not restart healthy clones.
+	live := base
+	live.SmartPool.Enabled = false // ignored: Smart Pool Only forces enabled
+	live.SmartPool.Strategy = SmartStrategyWeighted
+	live.SmartPool.MaxConcurrent = 3
+	live.SmartPool.QueryDuplication = 2
+	live.SmartPool.InitialCapacityQPS = 25
+	live.SmartPool.MinCapacityQPS = 3
+	live.SmartPool.MaxCapacityQPS = 250
+	live.SmartPool.ProbeIntervalSec = 7
+	live.SmartPool.DegradedProbeIntervalSec = 3
+	live.SmartPool.RecoveryCooldownSec = 30
+	live.SmartPool.RecoverySuccesses = 4
+	if base.transportFingerprint() != live.transportFingerprint() {
 		t.Fatal("live smart-pool policy must not alter transport fingerprint")
 	}
 
-	shared := enabled
+	shared := base
 	shared.SmartPool.Mode = SmartModeShared
-	if shared.transportFingerprint() == enabled.transportFingerprint() {
-		t.Fatal("changing smart-pool mode while enabled must alter transport fingerprint")
+	if shared.transportFingerprint() == base.transportFingerprint() {
+		t.Fatal("changing smart-pool mode must alter transport fingerprint")
 	}
 
 	sharedMore := shared
@@ -144,9 +139,9 @@ func TestSmartPoolConfigDefaultsNormalizationAndFingerprint(t *testing.T) {
 	if sharedMore.transportFingerprint() == shared.transportFingerprint() {
 		t.Fatal("shared resolver list change must alter transport fingerprint in shared mode")
 	}
-	perMore := enabled
+	perMore := base
 	perMore.Resolvers = sharedMore.Resolvers
-	if perMore.transportFingerprint() != enabled.transportFingerprint() {
+	if perMore.transportFingerprint() != base.transportFingerprint() {
 		t.Fatal("shared resolver list change must not affect per-clone fingerprint")
 	}
 
@@ -172,6 +167,7 @@ func TestSmartPoolStrategies(t *testing.T) {
 				t.Fatalf("plan returned %d targets, want 1", len(keys))
 			}
 			counts[keys[0]]++
+			e.resolvers.smartReport(keys[0], 20*time.Millisecond, dnsttclient.QuerySuccess)
 		}
 		for _, r := range resolvers {
 			if counts[resolverKey(r)] != 3 {
@@ -220,6 +216,7 @@ func TestSmartPoolStrategies(t *testing.T) {
 				t.Fatalf("plan returned %d targets, want 1", len(keys))
 			}
 			counts[keys[0]]++
+			e.resolvers.smartReport(keys[0], 20*time.Millisecond, dnsttclient.QuerySuccess)
 		}
 		if counts[resolverKey(big)] <= counts[resolverKey(small)]*2 {
 			t.Fatalf("weighted counts = %v, want big clearly preferred", counts)
@@ -426,22 +423,23 @@ func TestSmartPoolTransportAndSharedModeSnapshot(t *testing.T) {
 	globalA := smartTestResolver("global-a", "192.0.2.10:53")
 	globalB := smartTestResolver("global-b", "192.0.2.11:53")
 
-	t.Run("disabled returns no smart transport and ignores globals", func(t *testing.T) {
+	t.Run("pool is always enabled and has no legacy transport", func(t *testing.T) {
 		e, c := newHealthTestEnv(t, func(cfg *Config) {
+			cfg.SmartPool.Enabled = false // legacy JSON asking to disable must be overridden
 			cfg.Clones[0].Resolvers = []ResolverConfig{cloneResolver}
 			cfg.Resolvers = []ResolverConfig{globalA, globalB}
 		})
 		targets, policy := e.resolvers.smartTransportFor(c)
-		if targets != nil || policy != nil {
-			t.Fatalf("disabled smart pool returned transport targets=%v policy=%v", targets, policy)
+		if policy == nil || len(targets) != 1 || targets[0].Key != resolverKey(cloneResolver) {
+			t.Fatalf("smart pool was not forced on: targets=%v policy=%v", targets, policy)
 		}
 		snaps := e.resolvers.snapshot()
 		if len(snaps) != 1 || snaps[0].Global {
-			t.Fatalf("disabled smart pool snapshot = %+v, want only the clone resolver", snaps)
+			t.Fatalf("per-clone snapshot = %+v, want only the clone resolver", snaps)
 		}
 		snap := e.resolvers.smartSnapshot()
-		if snap.Enabled || snap.Backend != "disabled" {
-			t.Fatalf("disabled smart snapshot = %+v", snap)
+		if !snap.Enabled || snap.Backend != "idle" {
+			t.Fatalf("always-on smart snapshot = %+v", snap)
 		}
 	})
 
@@ -460,7 +458,6 @@ func TestSmartPoolTransportAndSharedModeSnapshot(t *testing.T) {
 
 	t.Run("shared mode plans and opens global resolvers", func(t *testing.T) {
 		e, c := newHealthTestEnv(t, func(cfg *Config) {
-			cfg.SmartPool.Enabled = true
 			cfg.SmartPool.Mode = SmartModeShared
 			cfg.Clones[0].Resolvers = []ResolverConfig{cloneResolver}
 			cfg.Resolvers = []ResolverConfig{globalA, globalB}
@@ -501,11 +498,91 @@ func TestSmartPoolTransportAndSharedModeSnapshot(t *testing.T) {
 			`"mode":"shared"`,
 			`"poolState"`,
 			`"capacityQps"`,
+			`"inflight"`,
+			`"bestResolver"`,
+			`"worstResolver"`,
 			`"backoffUntilMs"`,
+			`"poolQueries"`,
 		} {
 			if !strings.Contains(raw, want) {
 				t.Errorf("Snapshot JSON missing %s", want)
 			}
 		}
 	})
+}
+
+func TestSmartPoolPerResolverInFlightCap(t *testing.T) {
+	r1 := smartTestResolver("r1", "192.0.2.1:53")
+	r2 := smartTestResolver("r2", "192.0.2.2:53")
+	e, c := newHealthTestEnv(t, func(cfg *Config) {
+		cfg.SmartPool.Mode = SmartModePerClone
+		cfg.SmartPool.Strategy = SmartStrategyRoundRobin
+		cfg.SmartPool.MaxConcurrent = 1
+		cfg.Clones[0].Resolvers = []ResolverConfig{r1, r2}
+	})
+	req := smartPlanRequest{CloneID: c.cfg.ID, Assigned: []ResolverConfig{r1, r2}}
+	first := smartPlanKeys(t, e.resolvers, req)
+	if len(first) != 1 {
+		t.Fatalf("first plan = %v, want one target", first)
+	}
+	// The first resolver is now at its 1-query in-flight cap, so the next query
+	// must use the other resolver while it is still saturated.
+	second := smartPlanKeys(t, e.resolvers, req)
+	if len(second) != 1 || second[0] == first[0] {
+		t.Fatalf("second plan = %v (first=%v), want the unsaturated resolver", second, first)
+	}
+}
+
+func TestSmartPoolAllBackoffSelectsLeastBad(t *testing.T) {
+	r1 := smartTestResolver("bad", "192.0.2.1:53")
+	r2 := smartTestResolver("better", "192.0.2.2:53")
+	e, c := newHealthTestEnv(t, func(cfg *Config) {
+		cfg.SmartPool.Mode = SmartModePerClone
+		cfg.SmartPool.Strategy = SmartStrategyRoundRobin
+		cfg.Clones[0].Resolvers = []ResolverConfig{r1, r2}
+	})
+	now := time.Now()
+	e.resolvers.mu.Lock()
+	for _, r := range []ResolverConfig{r1, r2} {
+		st := e.resolvers.stats[resolverKey(r)]
+		e.resolvers.ensureSmartLocked(st, now)
+		st.smart.backoffUntil = now.Add(time.Minute)
+		st.smart.backoffStep = 1
+	}
+	e.resolvers.stats[resolverKey(r1)].smart.ewmaSuccess = 0.15
+	e.resolvers.stats[resolverKey(r2)].smart.ewmaSuccess = 0.95
+	e.resolvers.mu.Unlock()
+	req := smartPlanRequest{CloneID: c.cfg.ID, Assigned: []ResolverConfig{r1, r2}}
+	keys := smartPlanKeys(t, e.resolvers, req)
+	if len(keys) != 1 || keys[0] != resolverKey(r2) {
+		t.Fatalf("all-backoff plan = %v, want least-bad %s", keys, resolverKey(r2))
+	}
+}
+
+func TestSmartPoolCloneContributionAndBestWorstSnapshot(t *testing.T) {
+	r1 := smartTestResolver("r1", "192.0.2.1:53")
+	r2 := smartTestResolver("r2", "192.0.2.2:53")
+	e, c := newHealthTestEnv(t, func(cfg *Config) {
+		cfg.SmartPool.Mode = SmartModePerClone
+		cfg.Clones[0].Resolvers = []ResolverConfig{r1, r2}
+	})
+	req := smartPlanRequest{CloneID: c.cfg.ID, Assigned: []ResolverConfig{r1, r2}}
+	keys := smartPlanKeys(t, e.resolvers, req)
+	for _, key := range keys {
+		e.resolvers.smartReport(key, 15*time.Millisecond, dnsttclient.QuerySuccess)
+	}
+	queries, usage := e.resolvers.cloneContribution(c.cfg)
+	if queries != 1 {
+		t.Fatalf("clone pool queries = %d, want 1", queries)
+	}
+	if usage < 0 || usage > 1 {
+		t.Fatalf("clone capacity usage = %f, want 0..1", usage)
+	}
+	snap := e.resolvers.smartSnapshot()
+	if snap.Total != 2 || snap.BestResolver == "" || snap.WorstResolver == "" {
+		t.Fatalf("pool snapshot best/worst missing: %+v", snap)
+	}
+	if snap.BestScore < snap.WorstScore {
+		t.Fatalf("best score %.2f < worst score %.2f", snap.BestScore, snap.WorstScore)
+	}
 }

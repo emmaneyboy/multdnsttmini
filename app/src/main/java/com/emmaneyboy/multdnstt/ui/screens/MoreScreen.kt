@@ -47,7 +47,7 @@ fun MoreScreen(onNavigate: (String) -> Unit) {
                 title = "More tools",
                 subtitle = "Network controls, diagnostics and app preferences.",
             ) {
-                ToolRow(Icons.Filled.Dns, "Resolvers", "UDP DNS servers and fallback order", Routes.RESOLVERS, onNavigate)
+                ToolRow(Icons.Filled.Dns, "Resolvers", "UDP DNS servers for the Smart Pool", Routes.RESOLVERS, onNavigate)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ToolRow(Icons.Filled.SwapHoriz, "Split tunneling", "All apps, bypass list or allow list", Routes.SPLIT, onNavigate)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

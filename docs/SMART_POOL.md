@@ -1,280 +1,318 @@
-# Smart Resolver Pool
+# Smart Resolver Pool — Smart Pool Only
 
-This document describes the optional Smart Resolver Pool added to MultDnstt
-Mini. It distributes individual DNS queries across healthy resolvers, learns
-soft per-resolver rate capacity, backs off from throttled or dead resolvers,
-and recovers them through background probes. The existing multi-clone client
-architecture remains the primary path: Smart Pool is an opt-in transport and
-policy layer, not a replacement for clone lifecycle, SSH, SOCKS, UDPGW or
-Hotshare.
+> **This build is Smart Pool Only.** The Smart Resolver Pool is the single
+> source of truth for all DNS query distribution. There is no legacy
+> single-preferred-resolver sticky mode, no sequential fallback loop, no
+> quick probe-on-connect picker, and no UI or setting that can disable,
+> bypass, or override the pool. DoT/DoH are intentionally not implemented;
+> UDP is the only resolver transport in this build.
 
-## Goals and non-goals
+Smart Pool Only applies to **resolver** selection for the dnstt transport.
+Clone selection for TCP/UDP proxying (SSH/SOCKS/udpgw) remains the separate
+clone balancer described in `docs/ARCHITECTURE.md`.
 
-- Spread queries from one tunnel across several resolvers so several
-  rate-limited resolvers can add up to more throughput than a single one.
-- Adapt automatically to REFUSED/SERVFAIL/HTTP 429-style pressure, silent
-  drops and timeouts, and restore capacity when a resolver recovers.
-- Keep `VpnService.protect()` on every resolver socket and stay compatible with
-  split tunnelling and mapped DNS.
-- Use the existing fingerprint/reconcile path so healthy clones keep running
-  when only live policy changes.
-- Keep UDP as the only implemented resolver transport; DoT/DoH are reserved
-  target types for a later phase.
+## 1. Architecture — one query path
 
-## Architecture
+```
+DNS query (KCP / dnstt DNSPacketConn)
+        │
+        ▼
+poolPacketConn.WriteTo()
+        │  policy.PlanQuery(query, attempt)
+        ▼
+smartQueryPolicy
+        │  smartPlan({cloneId, assigned profile resolvers})
+        ▼
+resolverPool (single source of truth)
+  ├─ per_clone mode: clone's profile resolver list
+  └─ shared mode:   enabled global resolver list
+        │
+        ├─ eligibility: exclude backoff (all-backoff → least-bad score)
+        ├─ per-resolver in-flight cap (maxConcurrent queries/resolver)
+        ├─ score + strategy: auto | round_robin | lowest_latency | weighted
+        ├─ capacity learning: AIMD / rate-limit aware / token bucket
+        └─ duplication: 1–3 distinct targets, first valid answer wins
+        │
+        ▼
+poolPacketConn  ── one long-lived protected UDP socket per resolver ──▶ DNS
+        ▲
+        │ first valid reply wins; duplicate siblings shadowed; timeouts swept
+        ▼
+smartReport(target, rtt, outcome) ──▶ capacity, backoff, recovery, telemetry
+        ▲
+background probe loop ── health/degraded interval ──▶ appends pool probes
 
-| Component | Role |
+LEGACY PATHS (permanently disabled in this build)
+  ✗ CloneConfig.resolverFor(attempt) sequential/reconnect rotation
+  ✗ resolverPool.choose / quickChoose single preferred resolver
+  ✗ Engine.pickResolver + QuickProbeOnConnect
+  ✗ dnsttclient.Dial single UDP socket fallback
+  ✗ poolPacketConn round-robin safety net when PlanQuery returns nothing
+```
+
+`clone.connect()` calls `resolverPool.smartTransportFor(c)` and requires a
+non-empty target list plus a `QueryPolicy`. With no candidates the dial fails;
+it never opens a legacy socket. `dnsttclient.Dial` returns a permanent error
+if called without pool config (`legacyResolverSelectionEnabled = false`).
+
+## 2. Features in this build
+
+| Feature | Status |
 | --- | --- |
-| `Config.SmartPool` / `Config.Resolvers` | Global policy plus the enabled resolver list used by shared-pool mode |
-| `resolverPool` (`go/core/resolvers.go`) | Remains the single source of truth for per-resolver health, lifecycle, probing and smart state |
-| `smartResolverState` (`go/core/smart_pool.go`) | Per-resolver capacity, score, recent pressure, in-flight count, credit, backoff/recovery state |
-| `smartQueryPolicy` | Adapts one clone/tunnel session to `resolverPool.smartPlan` / `smartReport` |
-| `poolPacketConn` (`go/core/dnsttclient/pool.go`) | One protected UDP socket per resolver; plans each outgoing DNS query, rewrites query IDs for exact correlation, suppresses duplicates and reports outcomes |
-| Kotlin settings/DTO/UI | Persists policy, maps it into engine JSON, and renders pool telemetry |
+| Smart Resolver Pool always on | Enabled by default and forced in Go normalization; no off switch |
+| Per-clone mode (default) | Candidates = each clone's own profile resolver list |
+| Shared mode | Candidates = enabled global resolver list (seeded from app resolvers) |
+| Strategies | `auto`, `round_robin`, `lowest_latency`, `weighted` |
+| Capacity learning | AIMD: additive increase, multiplicative decrease on rate limits/timeouts; configurable initial/min/max QPS |
+| Query duplication | 1–3 distinct resolvers; first valid answer wins with sibling shadowing |
+| Backoff + recovery | REFUSED/SERVFAIL/timeout/probe failure backoff; cooldown + required successes |
+| Background probing | Single pool probe loop; healthy and degraded intervals are configurable |
+| Long-lived protected UDP sockets | One per candidate resolver per tunnel, opened via `VpnService.protect` |
+| Live telemetry | Pool state, active/total, best/worst, per-resolver score/capacity/RTT/success/in-flight/backoff |
+| Legacy preferred/fallback selection | Removed / permanently disabled |
+| Quick resolver probe on connect | Removed |
+| Manual force-resolver / shuffle override | Removed from UI and ViewModel |
+| Resolver reorder to override pool | Removed from UI and ViewModel |
+| Manual resolver re-probe buttons | Removed; pool background probes are authoritative |
+| DoT / DoH in pool | Not implemented — future work; only UDP accepted |
 
-### Query path
+### Soft preference, never sticky
 
-1. `clone.connect()` asks `resolverPool.smartTransportFor(c)` for the resolver
-   targets and `QueryPolicy`. When Smart Pool is disabled, unavailable or has
-   no candidates, it returns `nil` and `dnsttclient.Dial` uses the original
-   single protected UDP socket path unchanged.
-2. `newPoolPacketConn` resolves every target and opens one UDP socket per
-   target with the existing `chainSocketControl` hook, which calls
-   `VpnService.protect` before optional buffer tuning. Sockets are reused for
-   the lifetime of the tunnel.
-3. `poolPacketConn.WriteTo` asks the policy for one or more targets, rewrites
-   the DNS ID to a unique value that is neither pending nor recently retired
-   (upstream `DNSPacketConn` ignores response IDs), writes the query to each
-   selected socket and records the pending targets.
-4. Each socket has a read loop. Responses must have the QR bit set and must
-   come from a target selected for that query. The first valid response wins:
-   the winner reports `QuerySuccess` (or `QueryRateLimited` for RCODE 2/5),
-   sibling copies report `QueryShadowed` to release their quota without
-   penalty, and only the winning response is forwarded to `DNSPacketConn`.
-   Responses carry the first target's address as the logical source so KCP's
-   source-address check accepts replies from any pool member.
-5. A sweep loop expires pending queries after the query timeout and reports
-   `QueryTimeout` for every target. Late REFUSED/SERVFAIL replies for a retired
-   ID still report `QueryRateLimitSignal`, which applies pressure/backoff
-   without double-releasing in-flight quota. Closing a tunnel releases all
-   remaining pending reservations as `QueryShadowed` so shared scores do not
-   stay inflated after reconnect.
+In `per_clone` mode `CloneConfig.Resolvers[0]` is used only as a soft scoring
+bias (weight/latency multiplier and a small auto-quota tie-breaker). It is not
+force-injected into the candidate subset and never receives queries outside
+pool scoring. In `shared` mode no profile preference is used.
 
-### Scoring and capacity learning
+## 3. Configuration surface
 
-Each resolver keeps:
+Settings → **Smart Resolver Pool** is the only section for resolver behaviour.
 
-- EWMA success rate (`ewmaSuccess`) and EWMA RTT (`ewmaRTTMs`).
-- Decaying recent timeout and rate-limit pressure (`timeoutsRecent`,
-  `rateLimitRecent`, 15 s half-life).
-- Learned capacity (`capacityQPS`, initial 10 QPS, clamped 0.5–500), a peak
-  value for recovery, a token bucket for soft quota enforcement, and a
-  one-second recent dispatch rate (`recentQPS`).
-- In-flight query count, totals for queries/successes/failures/rate limits/
-  timeouts, consecutive recovery successes and backoff state.
+| Field (JSON) | Default | Range / values | Restart effect |
+| --- | --- | --- | --- |
+| `enabled` | `true` (forced) | Always forced `true` by Go `normalize()` | Kept in wire format for old documents only |
+| `mode` | `per_clone` | `per_clone`, `shared` | Recycles clones (transport fingerprint) |
+| `strategy` | `auto` | `auto`, `round_robin`, `lowest_latency`, `weighted` | Live |
+| `maxConcurrent` | `8` | 1–32 | Live; per-resolver in-flight query cap |
+| `queryDuplication` | `1` | 1–3 | Live |
+| `initialCapacityQps` | `10` | 0.1–100000 (clamped between min/max) | Live |
+| `minCapacityQps` | `2` | 0.1–100000 | Live |
+| `maxCapacityQps` | `500` | min–100000 | Live |
+| `probeIntervalSec` | `20` | 5–300 | Live |
+| `degradedProbeIntervalSec` | `5` | 5–300 | Live |
+| `recoveryCooldownSec` | `15` | 5–600 | Live |
+| `recoverySuccesses` | `2` | 1–10 | Live |
 
-Scoring combines success rate, recent timeout/rate-limit pressure, RTT and
-utilisation into a 0–100 `PoolScore`:
+Other resolver-selection knobs removed from settings/config: Smart Pool enable
+toggle, `quickResolverProbe` / `quickProbeOnConnect`, manual shuffle/force
+resolver, resolver reorder, and per-clone static priority lists overriding pool
+decisions. Old persisted JSON containing those fields still decodes because
+unknown JSON fields are ignored.
 
-- Success rate below 1.0 costs up to 45 points; each recent timeout costs up
-  to 8 (capped at 3) and each recent rate-limit signal up to 12 (capped at 2).
-- RTT above 50 ms costs up to 20 points; over-capacity load costs up to 10.
-- Active backoff costs 60 points; recovering costs 15.
+Shared mode transport fingerprint includes the global resolver key list;
+per-clone mode does not. Changing capacity/probe/recovery/strategy fields is
+live and never recycles healthy clones.
 
-Capacity learning is additive-increase / multiplicative-decrease:
+## 4. Strategies, capacity, backoff and recovery
 
-- A rate-limited reply halves capacity (minimum 0.5 QPS), zeroes tokens and
-  enters exponential backoff.
-- A timeout reduces capacity by 10%; repeated timeouts (at least 3 and
-  `ewmaSuccess < 0.6`) enter backoff.
-- Write errors reduce success and enter backoff after repeated failures.
-- When a resolver is healthy, recently near its learned capacity and not under
-  pressure, capacity increases by `12% + 0.25 QPS` at most once per second; an
-  under-used resolver that previously backed off slowly regains up to the
-  initial capacity.
+- **auto (default)**: capacity-aware smooth weighted selection with soft token
+  quota. Overdrawn resolvers are skipped until all are overdrawn, then the
+  least-overdrawn resolver is chosen so the tunnel never stalls.
+- **round_robin**: smooth equal round-robin over eligible candidates.
+- **lowest_latency**: lowest EWMA RTT with penalties for in-flight load,
+  timeout/rate-limit pressure, degraded/recovering/backoff state.
+- **weighted**: learned capacity × health (× latency in auto), no hard quota.
+- **maxConcurrent** limits concurrent in-flight queries per resolver; saturated
+  resolvers are skipped while others have room, and if every resolver is
+  saturated all remain eligible so the least-loaded is still served.
+- **Backoff**: `recoveryCooldownSec` base with exponential increase per
+  consecutive entry (capped at 30 s). REFUSED/SERVFAIL and repeated
+  timeouts/write errors enter backoff; backed-off resolvers are excluded from
+  normal selection.
+- **All-backoff fallback**: when every candidate is in backoff the pool selects
+  the highest pool score / earliest-ending backoff resolver (least-bad), so
+  there is never a total stall.
+- **Recovery**: successful queries or background probes do not count toward
+  recovery until the cooldown elapses; then `recoverySuccesses` consecutive
+  successes restore capacity toward the pre-backoff peak and clear backoff.
+- **Probing**: one background loop uses `probeIntervalSec` while healthy and
+  `degradedProbeIntervalSec` while any resolver is degraded/recovering/backoff.
+  Probe failures and successes feed the same smart pool state.
+- **First valid answer wins**: duplicate targets release as `QueryShadowed`
+  without penalty; late REFUSED/SERVFAIL on a retired ID still reports a
+  rate-limit signal without double-releasing quota; timeout sweep reports
+  `QueryTimeout` for every reserved target.
 
-Health states exposed in telemetry are `unknown`, `healthy`, `degraded`,
-`recovering` and `backoff`.
+## 5. Telemetry and UI
 
-### Strategies and duplication
+### Dashboard (always shown)
 
-- `auto` (default): capacity-aware smooth weighted selection with soft token
-  quota. Resolvers whose bucket is overdrawn are skipped until every candidate
-  is overdrawn, in which case the least-overdrawn resolver is chosen so the
-  tunnel never stalls.
-- `round_robin`: smooth equal round-robin across the eligible active subset.
-- `lowest_latency`: prefers low EWMA RTT, penalising in-flight load, timeouts,
-  rate-limit pressure and degraded/recovering/backoff state.
-- `weighted`: weighted selection by learned capacity and health without the
-  token quota.
-- `maxConcurrent` (1–32, default 8) caps the active scored subset per tunnel,
-  ranking by state then RTT, while always keeping the clone's preferred
-  resolver when possible.
-- `queryDuplication` (1–3, default 1) picks the primary target with the chosen
-  strategy and up to two additional distinct healthy targets scored by
-  `smartNextDistinctLocked`. First valid response wins; siblings are
-  `QueryShadowed`. Duplication increases upstream query rate and battery use,
-  so default is off (`1`).
+- Pool state chip: **Balancing** | **Backing off** | **Idle** (from
+  `smartPool.backend` = `balancing` | `backing_off` | `idle`).
+- **Active / Total** (`active/total`).
+- Healthy / degraded / backoff counts, queries, duplication, rate-limit and
+  timeout totals, policy summary and last decision.
+- Best and worst resolver summary with pool scores (`bestResolver`,
+  `worstResolver`, `bestScore`, `worstScore`).
+- Clone preview shows pool queries and capacity usage per clone.
 
-### Backoff, probing and recovery
+### Clone cards
 
-- Backoff delay starts at `recoveryCooldownSec` (5–600 s, default 15) and
-  doubles per consecutive entry, capped at 120 s. Rate limits enter backoff
-  immediately; timeouts/write errors need repeated pressure.
-- Backed-off resolvers are excluded from query selection unless every
-  candidate is in backoff (then the least-bad resolver still serves).
-- The background probe loop uses `probeIntervalSec` (5–300 s, default 20) and
-  accelerates to 5 s while any resolver is degraded/backing off. Smart
-  backoff/degraded/recovering states rank first in `probeDue`.
-- A successful probe or query while in backoff refreshes RTT/success but does
-  not count toward recovery until the cooldown deadline passes. After the
-  deadline, `recoverySuccesses` (1–10, default 2) successful probes/queries
-  restore the share and lift capacity toward its pre-backoff peak.
-- Failed probes increment pressure; two failed probes outside an active
-  cooldown re-enter backoff.
+- Pool candidates from the clone's profile assignment.
+- Pool contribution: queries served (`poolQueries`) and current capacity usage
+  (`poolCapacityUsage`, 0–100%, based on candidate resolvers' recent QPS +
+  in-flight load relative to learned capacity).
+- No Shuffle resolver button and no single-preferred-resolver legacy line.
 
-## Phased rollout
+### Diagnostics
 
-### Phase 1 — per-clone mini-pool (default)
+- Smart Pool card: mode, strategy, state, active/total, best/worst, queries,
+  pressure, policy (duplication, per-resolver in-flight cap, healthy/degraded
+  probe intervals, recovery cooldown).
+- Full per-resolver table/list with pool state chip, pool score, capacity QPS,
+  recent QPS, RTT, success % (pool success rate), in-flight count, backoff
+  remaining timer, cooldown reason, last error, and query/success/failure/
+  rate-limit/timeout counters.
+- Re-probe button removed; pool background probes are the single health system.
+- `ResolverSnapshot` JSON additions: `poolSuccessRate`, `inflight`.
+- `SmartPoolSnapshot` JSON additions: `degradedProbeIntervalSec`,
+  `bestResolver`, `worstResolver`, `bestScore`, `worstScore`.
+- `CloneSnapshot` JSON additions: `poolQueries`, `poolCapacityUsage`.
 
-- Enabled by toggling Smart Pool in Settings; default mode is `per_clone`.
-- Candidates are the clone's own resolver list (`CloneConfig.Resolvers`).
-  `Resolvers[0]` is the preferred resolver and receives a weight/latency bias
-  but no longer carries all queries alone when healthy siblings exist.
-- Shared scores from `resolverPool` are still used across clones, so a
-  resolver that is rate-limited for one clone is backed off for all of them.
-- This phase needs no app-level shared resolver list; behaviour is identical
-  to legacy transport whenever the toggle is off.
+### Settings
 
-### Phase 2 — shared pool
+- Smart Resolver Pool card is always expanded by default, has no enable switch,
+  and exposes exactly: mode, strategy, max concurrent queries per resolver,
+  query duplication, initial/min/max capacity QPS, healthy/degraded probe
+  intervals, recovery cooldown, recovery successes, Apply/Discard.
 
-- Mode `shared` draws candidates from the top-level enabled resolver list
-  (`Config.Resolvers`), which `EngineConfigFactory` populates from enabled,
-  supported app resolvers. If that list is empty the pool falls back to all
-  configured clone resolvers.
-- Adding or removing a shared resolver while the pool is enabled and in
-  `shared` mode changes `transportFingerprint`, so tunnels rebuild with the
-  matching protected sockets. Per-clone resolver edits remain covered by
-  `fingerprintClone`.
-- Diagnostics (`uniqueResolvers`) includes shared global resolvers in shared
-  mode; top-level resolvers are not added to pool stats or probed when Smart
-  Pool is off or in per-clone mode.
+## 6. Exact files and functions deleted or neutralised
 
-### Future transports
-
-`ResolverTarget.Type` and `ResolverConfig.Type` already carry the transport
-type. Today only `udp` is accepted by validation and `poolPacketConn`.
-Extending DoT/DoH means adding a typed socket/conn abstraction behind
-`poolPacketConn`'s target writer while keeping `QueryPolicy`, scoring and
-telemetry unchanged.
-
-## Configuration and fingerprinting
-
-Defaults (all fields optional in persisted settings and engine JSON):
-
-| Field | Default | Range / values |
+| File | Function / field | Change |
 | --- | --- | --- |
-| `enabled` | `false` | bool |
-| `mode` | `per_clone` | `per_clone`, `shared` |
-| `strategy` | `auto` | `auto`, `round_robin`, `lowest_latency`, `weighted` |
-| `maxConcurrent` | `8` | 1–32 |
-| `queryDuplication` | `1` | 1–3 |
-| `probeIntervalSec` | `20` | 5–300 |
-| `recoveryCooldownSec` | `15` | 5–600 |
-| `recoverySuccesses` | `2` | 1–10 |
+| `go/core/config.go` | `Config.QuickProbeOnConnect` | Deleted |
+| `go/core/config.go` | `CloneConfig.resolverFor` | Deleted |
+| `go/core/config.go` | `SmartPoolConfig.normalize` | Forces `Enabled = true`; normalizes new capacity/probe fields |
+| `go/core/config.go` | `effectiveSmartPoolMode`, `effectiveSmartPoolResolvers`, `transportFingerprint` | No enabled gate; mode/resolver set always fingerprint when relevant |
+| `go/core/engine.go` | `Engine.pickResolver` | Deleted; all dials use `smartTransportFor` |
+| `go/core/clone.go` | `clone.connect` resolver pick | Removed `pickResolver`/legacy record calls; requires pool targets + policy; session uses `smart-pool` label |
+| `go/core/clone.go` | `clone.attempt` | Removed (sequential attempt rotation) |
+| `go/core/resolvers.go` | `resolverPool.choose` | Deleted |
+| `go/core/resolvers.go` | `resolverPool.quickChoose` | Deleted |
+| `go/core/resolvers.go` | `resolverJitter` | Deleted |
+| `go/core/resolvers.go` | legacy `smartCfg.Enabled` gates | Pool state/probes always active; `syncConfig` normalizes SmartPool config |
+| `go/core/smart_pool.go` | `smartRankCandidatesLocked` | No forced preferred-resolver injection; now enforces per-resolver in-flight cap |
+| `go/core/smart_pool.go` | `smartSnapshot` | Always enabled; mode-aware totals; best/worst summary; no `disabled` backend |
+| `go/core/smart_pool.go` | capacity constants | Replaced by configurable initial/min/max helpers |
+| `go/core/dnsttclient/client.go` | `Dial` single-socket fallback | Guarded by permanent `legacyResolverSelectionEnabled = false`; returns error |
+| `go/core/dnsttclient/pool.go` | `poolPacketConn` round-robin safety net + `rr` field | Deleted; `WriteTo` errors when policy returns no usable target |
+| `go/core/ping.go` | `uniqueResolvers` enabled gate | Removed; shared mode includes globals |
+| `app/.../Models.kt` | `SmartPoolSettings.enabled`, `AppSettings.quickResolverProbe` | Deleted; new Smart Pool fields added |
+| `app/.../EngineDtos.kt` | `EngineSmartPool`, snapshots | Enabled forced true; capacity/probe/telemetry fields added; `quickProbeOnConnect` removed |
+| `app/.../EngineConfigFactory.kt` | SmartPool mapping | Always `enabled = true`; new fields clamped |
+| `app/.../MainViewModel.kt` | `reshuffleCloneResolver`, `distributedResolverPicks`, `preferredResolverOrder`, `moveResolver`, `reprobeResolvers`, `resolversProbing` | Deleted |
+| `app/.../SettingsScreen.kt` | Enable Smart Pool switch, Quick resolver probe switch | Deleted; Smart Pool card expanded with new fields and always-on explanation |
+| `app/.../DashboardScreen.kt` | Conditional Smart Pool card | Always shown; chip/active-total/best-worst/clone contribution |
+| `app/.../ClonesScreen.kt` | Shuffle resolver button, legacy resolver health line | Deleted; pool contribution shown |
+| `app/.../ResolversScreen.kt` | Re-probe button, move up/down ordering | Deleted; pool telemetry always shown |
+| `app/.../DiagnosticsScreen.kt` | Re-probe button, legacy resolver health card | Deleted/replaced by full pool per-resolver table |
 
-Normalization accepts legacy aliases (`global`/`pool` for shared, `rr`,
-`latency`/`rtt`, `capacity`, etc.) and clamps out-of-range values in both Go
-and Kotlin. Explicit non-UDP top-level resolvers are rejected by Go
-validation just like clone resolvers.
+`legacyResolverSelectionEnabled = false` in `go/core/config.go` and
+`go/core/dnsttclient/client.go` are permanent constants for this build.
 
-Transport fingerprint fields added:
+## 7. Compatibility
 
-- `SmartPoolEnabled`: toggling the pool rebuilds tunnels to switch between
-  legacy and pooled transports.
-- `SmartPoolMode`: effective only while enabled; switching per-clone ↔ shared
-  changes the socket candidate set.
-- `SmartPoolResolvers`: shared resolver keys only while enabled in shared
-  mode.
+- Profile and clone JSON layout is unchanged.
+- Old settings containing `smartPool.enabled=false` or
+  `quickResolverProbe` decode cleanly (unknown fields ignored in Kotlin; Go
+  normalization forces `Enabled=true` and ignores removed fields).
+- Old engine JSON without new Smart Pool fields receives defaults
+  (initial 10, min 2, max 500, healthy probe 20 s, degraded probe 5 s).
+- Clone fingerprints change only when clone fields change; Smart Pool policy
+  fields are live except `mode` (and shared resolver set in shared mode), which
+  continue to be covered by `transportFingerprint`.
+- `resolverPool.syncConfig` normalizes the Smart Pool config, so tests and
+  embedded callers constructing a zero-value `Config` still get an always-on
+  pool with safe defaults.
 
-Strategy, maxConcurrent, duplication, probe interval, recovery cooldown and
-recovery successes are live policy: changing them updates `resolverPool`
-through `syncConfig` without restarting healthy clones.
+## 8. Test plan
 
-## Migration and compatibility
+### Automated (Go, CI)
 
-- Persisted `AppSettings` gains `smartPool` with defaults that keep the feature
-  disabled; older stored JSON decodes with defaults via kotlinx.serialization.
-- Existing engine JSON without `smartPool` or top-level `resolvers` parses
-  with defaults and no shared resolvers. Existing clone configs and
-  fingerprints are unaffected while Smart Pool is disabled.
-- When disabled, `smartTransportFor` returns nil and `engineSnapshot` reports
-  `smartPool.enabled=false`, `backend="disabled"`; legacy resolver selection,
-  socket protection, diagnostics and health checks are unchanged.
-- All existing `resolverPool` health scoring, cooldowns and probe scheduling
-  remain; smart state is additive and only alters selection when enabled.
+Existing suites updated/kept:
+- `go/core/smart_pool_test.go`: defaults/normalization/forced enabled, new
+  capacity/probe fields, fingerprint live-vs-restart rules, strategy
+  distribution, duplication/eligibility, all-backoff, capacity/recovery,
+  timeouts/probe recovery, per-clone/shared transport, snapshot JSON fields,
+  best/worst and clone contribution.
+- New tests:
+  - `TestSmartPoolPerResolverInFlightCap`: saturated resolver skipped, second
+    query uses the other resolver.
+  - `TestSmartPoolAllBackoffSelectsLeastBad`: all resolvers in backoff, pool
+    picks the highest-scoring/least-bad resolver even under round-robin.
+  - `TestSmartPoolCloneContributionAndBestWorstSnapshot`: per-clone query count
+    and capacity usage; best/worst resolver populated; best score ≥ worst.
+  - `TestPoolPacketConnNeverFallsBackWhenPolicyReturnsNoTarget`: `WriteTo`
+    errors when `PlanQuery` returns nil; no packet/outcome.
+  - `TestDialRejectsLegacySingleResolverPath`: `dnsttclient.Dial` without pool
+    targets/policy returns the permanent legacy-disabled error.
+- `go/core/dnsttclient/pool_test.go`: protected sockets, duplicate shadowing,
+  first-answer-wins, rate-limit classification, timeout sweep, close release,
+  skipped target release.
+- Preserve existing `health_test.go`, `clone_test.go`, `config_test.go`,
+  `balancer_test.go` suites.
 
-## Telemetry and UI
+### Guarantee verification checklist
 
-Engine snapshot JSON gains:
+| Guarantee | Test / check |
+| --- | --- |
+| No query leaves pool path | `clone.connect` returns error without `smartTransportFor` targets/policy; `dnsttclient.Dial` rejects non-pool calls; `poolPacketConn` errors when policy gives no target; code search finds no `pickResolver`/`choose`/`quickChoose`/`resolverFor` |
+| Backoff exclusion | Unit: backed-off resolver never selected while healthy sibling exists (duplication/eligibility test) |
+| Backoff recovery | Unit: successes during active cooldown do not restore; after cooldown deadline `recoverySuccesses` thresholds restore capacity/backoff state |
+| All-backoff no stall | Unit: all-backoff picks least-bad resolver; `smartSnapshot` reports `backing_off` |
+| Active/total + balancing state | Unit: queries increment `queries`, active/total counts candidates, backend transitions `idle` → `balancing`; under rate-limit pressure with one usable resolver backend stays `balancing`, with all backed off becomes `backing_off` |
+| Rate-limit capacity cut | Unit: `QueryRateLimited` increments `rateLimited`, reduces capacity toward configured min, enters backoff after threshold; burst does not escalate beyond one cooldown |
+| Duplication/shadowing | Unit: two targets, first response reports success, sibling `QueryShadowed`; second duplicate response suppressed |
+| Shared mode candidates | Unit: shared pool opens/plans only global enabled resolvers; per-clone uses assigned list |
+| Soft preference only | Unit: preferred resolver appears in scoring bias, not force-included after saturation/backoff |
+| Clone contribution | Unit + snapshot JSON: `poolQueries`, `poolCapacityUsage` present and bounded; `poolSuccessRate`, `inflight` present |
 
-- Top-level `smartPool`: `enabled`, `mode`, `strategy`, `backend`
-  (`disabled`, `idle`, `balancing`, `backing_off`), policy values, counts
-  (`total`, `active`, `healthy`, `degraded`, `backoff`), totals (`queries`,
-  `duplicated`, `rateLimited`, `timeouts`), `lastDecision` and
-  `lastDecisionMs`. Decision strings are throttled to avoid per-query string
-  churn.
-- Per-resolver fields on existing `resolvers`: `global`, `poolState`,
-  `poolScore`, `capacityQps`, `recentQps`, `poolQueries`, `poolSuccesses`,
-  `poolFailures`, `rateLimited`, `poolTimeouts`, `backoffUntilMs`,
-  `cooldownReason`.
+### On-device manual test (no local build)
 
-Kotlin mirrors these in `SmartPoolSnapshot` / `ResolverSnapshot`; UI additions:
+1. Build debug APK in CI; install; configure 2+ UDP resolvers in a profile,
+   spawn 2 clones, connect.
+2. Dashboard always shows Smart Resolver Pool chip, active/total, best/worst.
+3. Generate load; confirm chip shows **Balancing**, active/total is `n/n`,
+   per-resolver in-flight never exceeds configured max concurrent unless all
+   resolvers are saturated.
+4. Add a UDP resolver that returns REFUSED/SERVFAIL (or blackhole one);
+   confirm its capacity drops, backoff timer appears in Diagnostics, queries
+   continue via healthy resolvers, and it recovers after cooldown + required
+   probe successes.
+5. Blackhole/rate-limit every resolver; confirm chip shows **Backing off** and
+   queries still use the least-bad resolver (no total stall); restore one and
+   confirm recovery.
+6. Set duplication 2; confirm roughly doubled upstream query rate and no
+   duplicate forwarding/double counting of in-flight after first reply.
+7. Verify Settings has no Smart Pool enable switch, no quick resolver probe,
+   no shuffle/force/reorder controls; clone cards show pool queries and
+   capacity usage.
+8. Verify old persisted settings/profile/clone data still loads and connects.
 
-- **Settings → Smart Resolver Pool**: enable switch, mode/strategy chips,
-  numeric fields for max concurrent, duplication, probe interval, recovery
-  cooldown and recovery successes, explanatory text, Apply/Discard, all
-  clamped before persistence.
-- **Dashboard**: conditional pool card when enabled (or pending engine start)
-  with backend chip, active/total pool size, healthy/degraded/backoff counts,
-  queries/duplicated, rate-limited/timeouts, policy summary and last decision.
-- **Diagnostics**: Smart Pool summary card plus per-resolver pool state chip,
-  score, capacity, recent QPS, query/rate-limit/timeout counts and backoff
-  reason.
-- **Resolvers**: per-resolver smart telemetry line when the pool is enabled;
-  global markers shown in Diagnostics.
+## 9. Performance and battery notes
 
-State chips/colors cover `balancing`, `backoff`, `recovering`, `backing_off`
-and `idle`.
+- One long-lived protected UDP socket per candidate resolver per tunnel
+  (capped at 64 targets); no per-query socket/goroutine allocation.
+- The hot path is mutex-protected map lookup, capacity bucket update and
+  throttled decision logging.
+- Default duplication is 1; raising it multiplies upstream query traffic.
+- Single pool probe loop replaces duplicate quick-probe/health systems.
+- Retired DNS IDs are bounded and lazily pruned; reservations release on
+  timeout, write error, shadowing and tunnel close.
 
-## Performance and battery considerations
+## 10. Future work
 
-- Disabled Smart Pool adds zero sockets, probes and query overhead; disabled
-  top-level resolvers are excluded from pool stats and diagnostics probes.
-- Enabled pools open one UDP socket per candidate (capped at 64 in the
-  transport) and reuse it for the tunnel lifetime; no per-query socket or
-  goroutine creation occurs. The query path is a mutex-protected map lookup
-  and bucket update.
-- Default duplication is 1; higher duplication multiplies upstream query
-  traffic and should be used deliberately on metered/battery-constrained
-  devices. The UI states this.
-- Background probes share the existing probe loop with configurable cadence
-  and only accelerate to 5 s while a resolver is unhealthy.
-- Retired DNS IDs are remembered for 2 s in a bounded map and lazily pruned;
-  pending reservations are released on timeout, write error, sibling success
-  and tunnel close to keep accounting bounded across reconnects.
-- 16-bit DNS ID rewriting prevents collisions under large in-flight windows
-  while remaining transparent because the upstream `DNSPacketConn` ignores
-  response IDs.
-
-## Validation status
-
-Local builds/tests are intentionally not run in this workspace; compilation
-and final artifact validation happen in GitHub Actions
-(`.github/workflows/build-debug.yml`, `.github/workflows/release.yml`).
-Unit tests were added under `go/core/smart_pool_test.go` (config
-normalization/fingerprinting, strategies, duplication, eligibility,
-backoff/capacity/recovery, probes, shared mode, snapshot JSON) and
-`go/core/dnsttclient/pool_test.go` (protected socket creation, duplicate
-first-response-wins handling, rate-limit classification, timeout sweep,
-close-time reservation release, skipped target release).
+DoT/DoH transports are explicitly out of scope for this build. Extending the
+pool later means adding a typed socket/stream abstraction behind
+`poolPacketConn` while keeping `QueryPolicy`, scoring, backoff and telemetry
+unchanged. Until then only `udp` is accepted by validation and both config
+normalizers.

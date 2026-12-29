@@ -89,7 +89,6 @@ fun SettingsScreen(vm: MainViewModel) {
                 maxReconnect = draft.maxReconnect,
                 connectTimeoutSec = draft.connectTimeoutSec,
                 kcpNoDelay = draft.kcpNoDelay,
-                quickResolverProbe = draft.quickResolverProbe,
                 dnsPollIntervalMs = draft.dnsPollIntervalMs,
                 dnsMaxPollIntervalMs = draft.dnsMaxPollIntervalMs,
                 smartPool = draft.smartPool.copy(
@@ -97,7 +96,11 @@ fun SettingsScreen(vm: MainViewModel) {
                     strategy = SmartPoolStrategy.fromWire(draft.smartPool.strategy).wire,
                     maxConcurrent = draft.smartPool.maxConcurrent.coerceIn(1, 32),
                     queryDuplication = draft.smartPool.queryDuplication.coerceIn(1, 3),
+                    initialCapacityQps = draft.smartPool.initialCapacityQps.coerceIn(1, 100000),
+                    minCapacityQps = draft.smartPool.minCapacityQps.coerceIn(1, 100000),
+                    maxCapacityQps = draft.smartPool.maxCapacityQps.coerceIn(1, 100000),
                     probeIntervalSec = draft.smartPool.probeIntervalSec.coerceIn(5, 300),
+                    degradedProbeIntervalSec = draft.smartPool.degradedProbeIntervalSec.coerceIn(5, 300),
                     recoveryCooldownSec = draft.smartPool.recoveryCooldownSec.coerceIn(5, 600),
                     recoverySuccesses = draft.smartPool.recoverySuccesses.coerceIn(1, 10),
                 ),
@@ -196,12 +199,6 @@ fun SettingsScreen(vm: MainViewModel) {
                     onCheckedChange = { vm.setCapacityAwareBalancing(it) },
                 )
                 HorizontalDivider()
-                LabeledSwitch(
-                    title = "Quick resolver probe on connect",
-                    subtitle = "Probe unmeasured assigned resolvers briefly on the first connect so the first usable path appears sooner.",
-                    checked = draft.quickResolverProbe,
-                    onCheckedChange = { draft = draft.copy(quickResolverProbe = it) },
-                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
                     OutlinedButton(
@@ -218,16 +215,14 @@ fun SettingsScreen(vm: MainViewModel) {
         item {
             CollapsibleCard(
                 title = "Smart Resolver Pool",
-                subtitle = "Spread individual DNS queries across healthy resolvers, learn capacity and back off rate-limited ones.",
+                subtitle = "Smart Pool Only: every DNS query is planned by the pool. It cannot be disabled or bypassed.",
+                initiallyExpanded = true,
             ) {
-                LabeledSwitch(
-                    title = "Enable Smart Resolver Pool",
-                    subtitle = "Per-query balancing, capacity learning, rate-limit detection and background recovery. " +
-                        "Toggling this or changing the mode recycles clones on Apply; policy fields apply live.",
-                    checked = draft.smartPool.enabled,
-                    onCheckedChange = {
-                        draft = draft.copy(smartPool = draft.smartPool.copy(enabled = it))
-                    },
+                Text(
+                    "Smart Pool is always on in this build. Legacy preferred-resolver, sequential fallback and " +
+                        "quick probe-on-connect paths have been removed; DoT/DoH remain future work (UDP only).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text("Pool mode", style = MaterialTheme.typography.labelLarge)
                 ChoiceChips(
@@ -244,7 +239,7 @@ fun SettingsScreen(vm: MainViewModel) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text("Load-balance strategy", style = MaterialTheme.typography.labelLarge)
+                Text("Selection strategy", style = MaterialTheme.typography.labelLarge)
                 ChoiceChips(
                     options = SmartPoolStrategy.entries.map { it.wire to it.label },
                     selected = SmartPoolStrategy.fromWire(draft.smartPool.strategy).wire,
@@ -262,7 +257,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 HorizontalDivider()
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumberField(
-                        "Max concurrent resolvers",
+                        "Max concurrent queries / resolver",
                         draft.smartPool.maxConcurrent,
                         {
                             draft = draft.copy(
@@ -270,7 +265,7 @@ fun SettingsScreen(vm: MainViewModel) {
                             )
                         },
                         Modifier.weight(1f),
-                        supportingText = "Active scored subset (1–32)",
+                        supportingText = "Per-resolver in-flight cap (1–32)",
                     )
                     NumberField(
                         "Query duplication",
@@ -294,7 +289,40 @@ fun SettingsScreen(vm: MainViewModel) {
                 HorizontalDivider()
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumberField(
-                        "Probe interval (s)",
+                        "Initial capacity (QPS)",
+                        draft.smartPool.initialCapacityQps,
+                        {
+                            draft = draft.copy(
+                                smartPool = draft.smartPool.copy(initialCapacityQps = it.coerceIn(1, 100000)),
+                            )
+                        },
+                        Modifier.weight(1f),
+                    )
+                    NumberField(
+                        "Min capacity (QPS)",
+                        draft.smartPool.minCapacityQps,
+                        {
+                            draft = draft.copy(
+                                smartPool = draft.smartPool.copy(minCapacityQps = it.coerceIn(1, 100000)),
+                            )
+                        },
+                        Modifier.weight(1f),
+                    )
+                    NumberField(
+                        "Max capacity (QPS)",
+                        draft.smartPool.maxCapacityQps,
+                        {
+                            draft = draft.copy(
+                                smartPool = draft.smartPool.copy(maxCapacityQps = it.coerceIn(1, 100000)),
+                            )
+                        },
+                        Modifier.weight(1f),
+                    )
+                }
+                HorizontalDivider()
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField(
+                        "Probe interval healthy (s)",
                         draft.smartPool.probeIntervalSec,
                         {
                             draft = draft.copy(
@@ -303,6 +331,18 @@ fun SettingsScreen(vm: MainViewModel) {
                         },
                         Modifier.weight(1f),
                     )
+                    NumberField(
+                        "Probe interval degraded (s)",
+                        draft.smartPool.degradedProbeIntervalSec,
+                        {
+                            draft = draft.copy(
+                                smartPool = draft.smartPool.copy(degradedProbeIntervalSec = it.coerceIn(5, 300)),
+                            )
+                        },
+                        Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumberField(
                         "Recovery cooldown (s)",
                         draft.smartPool.recoveryCooldownSec,
@@ -313,22 +353,22 @@ fun SettingsScreen(vm: MainViewModel) {
                         },
                         Modifier.weight(1f),
                     )
+                    NumberField(
+                        "Recovery successes",
+                        draft.smartPool.recoverySuccesses,
+                        {
+                            draft = draft.copy(
+                                smartPool = draft.smartPool.copy(recoverySuccesses = it.coerceIn(1, 10)),
+                            )
+                        },
+                        Modifier.weight(1f),
+                    )
                 }
-                NumberField(
-                    "Recovery successes",
-                    draft.smartPool.recoverySuccesses,
-                    {
-                        draft = draft.copy(
-                            smartPool = draft.smartPool.copy(recoverySuccesses = it.coerceIn(1,10)),
-                        )
-                    },
-                    supportingText = "Consecutive successful probes or queries before a backed-off resolver returns (1–10)",
-                )
                 Text(
-                    "Resolvers that return REFUSED/SERVFAIL, time out repeatedly or fail probes are moved into " +
-                        "exponential backoff and excluded from query selection. Background probes keep checking them " +
-                        "and restore their learned capacity after the recovery threshold. All resolver sockets stay " +
-                        "protected by the VPN service.",
+                    "Capacity learning is AIMD: rate limits/REFUSED/SERVFAIL and repeated timeouts reduce capacity " +
+                        "toward Min; healthy traffic grows it toward Max. Backed-off resolvers are excluded from " +
+                        "normal selection until recovery probes succeed, while an entirely cooling-down pool still " +
+                        "serves from the least-bad resolver. All resolver sockets stay protected by the VPN service.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

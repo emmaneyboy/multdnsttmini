@@ -52,12 +52,16 @@ data class EngineShare(
 
 @Serializable
 data class EngineSmartPool(
-    val enabled: Boolean = false,
+    val enabled: Boolean = true,
     val mode: String = "per_clone",
     val strategy: String = "auto",
     val maxConcurrent: Int = 8,
     val queryDuplication: Int = 1,
+    val initialCapacityQps: Int = 10,
+    val minCapacityQps: Int = 2,
+    val maxCapacityQps: Int = 500,
     val probeIntervalSec: Int = 20,
+    val degradedProbeIntervalSec: Int = 5,
     val recoveryCooldownSec: Int = 15,
     val recoverySuccesses: Int = 2,
 )
@@ -97,7 +101,6 @@ data class EngineConfig(
     val tcpNoDelay: Boolean = true,
     val maxReconnect: Int = 5,
     val kcpNoDelay: Boolean = false,
-    val quickProbeOnConnect: Boolean = true,
     val dnsPollIntervalMs: Int = 500,
     val dnsMaxPollIntervalMs: Int = 10000,
     val smartPool: EngineSmartPool = EngineSmartPool(),
@@ -134,6 +137,9 @@ data class CloneSnapshot(
     val udpgwVerifiedAtMs: Long = 0,
     val lastError: String = "",
     val uptimeMs: Long = 0,
+    // Smart Pool contribution for clone cards.
+    val poolQueries: Long = 0,
+    val poolCapacityUsage: Double = 0.0,
 ) {
     val totalBytes: Long get() = txBytes + rxBytes
 }
@@ -162,8 +168,10 @@ data class ResolverSnapshot(
     val global: Boolean = false,
     val poolState: String = "unknown",
     val poolScore: Double = 0.0,
+    val poolSuccessRate: Double = 0.0,
     val capacityQps: Double = 0.0,
     val recentQps: Double = 0.0,
+    val inflight: Int = 0,
     val poolQueries: Long = 0,
     val poolSuccesses: Long = 0,
     val poolFailures: Long = 0,
@@ -175,13 +183,14 @@ data class ResolverSnapshot(
 
 @Serializable
 data class SmartPoolSnapshot(
-    val enabled: Boolean = false,
+    val enabled: Boolean = true,
     val mode: String = "per_clone",
     val strategy: String = "auto",
-    val backend: String = "disabled",
+    val backend: String = "idle",
     val maxConcurrent: Int = 8,
     val queryDuplication: Int = 1,
     val probeIntervalSec: Int = 20,
+    val degradedProbeIntervalSec: Int = 5,
     val recoveryCooldownSec: Int = 15,
     val total: Int = 0,
     val active: Int = 0,
@@ -194,6 +203,10 @@ data class SmartPoolSnapshot(
     val timeouts: Long = 0,
     val lastDecision: String = "",
     val lastDecisionMs: Long = 0,
+    val bestResolver: String = "",
+    val worstResolver: String = "",
+    val bestScore: Double = 0.0,
+    val worstScore: Double = 0.0,
 )
 
 @Serializable

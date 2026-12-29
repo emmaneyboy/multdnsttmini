@@ -18,10 +18,13 @@
 The Go core speaks the original bamsoftware dnstt protocol. `go/upstream/dnstt`
 is a vendored copy of release `20260501` (`dns`, `noise`, `turbotunnel`) and
 `go/core/dnsttclient` adapts the upstream `dnstt-client` main package into a
-library. Each clone calls `Dial` with its chosen resolver; the returned
-`Tunnel.OpenStream()` becomes the SSH transport. The wire format, TXT
-encoding, padding and polling are upstream behaviour; only lifecycle, logging
-and socket protection are multdnstt additions.
+library. **Smart Pool Only:** each clone calls `Dial` with the resolver pool's
+candidate targets and a `QueryPolicy`; `poolPacketConn` distributes individual
+queries across long-lived protected UDP sockets and never falls back to a
+single-resolver path. The returned `Tunnel.OpenStream()` becomes the SSH
+transport. The wire format, TXT encoding, padding and polling are upstream
+behaviour; only lifecycle, logging, pool query transport and socket protection
+are multdnstt additions.
 
 ## Go core API (gomobile)
 
@@ -96,11 +99,12 @@ Disabled ──enable──▶ Connecting ──ok──▶ Healthy
    * absent from new config → stop only that clone;
    * new id → start a new clone.
 4. Compare the global transport fingerprint (buffers, SSH cipher, TCP_NODELAY,
-   KCP mode, connect timeout, DNS polling, Smart Resolver Pool enabled/mode and
-   shared-mode resolver set). A change recycles every clone because these
-   values are read when a session is built. Live Smart Pool policy fields
-   (strategy, duplication, concurrency, probe/recovery timings) are excluded so
-   tuning them never restarts healthy clones.
+   KCP mode, connect timeout, DNS polling, Smart Pool mode and shared-mode
+   resolver set). A change recycles every clone because these values are read
+   when a session is built. Live Smart Pool policy fields (strategy, duplication,
+   per-resolver in-flight cap, capacity bounds, probe/recovery timings) are
+   excluded so tuning them never restarts healthy clones. Smart Pool itself is
+   permanently enabled in this build.
 5. Rebind SOCKS/UDPGW listeners only when their ports/host changed.
 6. Return a report (`kept`, `restarted`, `started`, `removed`, `socksRebound`).
 

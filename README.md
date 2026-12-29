@@ -25,10 +25,12 @@ to keep the existing Go/JNI integration contract stable.
 ## 1. What it does
 
 * Runs **N dnstt tunnel clones** in-process, each with its own DNS resolver
-  assignment, SSH transport and health supervisor. Resolvers are scored
-  continuously (RTT, success rate, timeouts, soft failures), fallback
-  resolvers keep being probed in the background, and clones spread across
-  healthy resolvers instead of crowding one throttled resolver.
+  candidate set, SSH transport and health supervisor. **Smart Pool Only**: the
+  always-on Smart Resolver Pool is the single source of truth for DNS query
+  distribution (per-query balancing, AIMD capacity learning, rate-limit
+  backoff, background probing, duplication/first-answer-wins, protected
+  long-lived UDP sockets per resolver). Legacy preferred-resolver and
+  sequential fallback paths are permanently disabled.
 * Exposes a **local SOCKS5 balancer on `127.0.0.1:10808`** (TCP CONNECT + UDP
   ASSOCIATE) used by hev-socks5-tunnel. Optional **Hotshare** can bind the
   same balancer on `0.0.0.0` (LAN/Wi-Fi/hotspot) with optional
@@ -270,20 +272,22 @@ from the active profile. **Clear / delete clones** removes all clones at once or
 only the clones from a selected profile, without touching profiles, resolvers or
 settings.
 
-When a profile has several resolvers, each newly spawned clone gets a random
-preferred resolver (the pool is shuffled, so N clones prefer different ones) and
-keeps the rest of the list as ordered fallbacks. The engine therefore rotates to
-another resolver on reconnect instead of staying stuck on a slow or throttled
-one. **Shuffle resolver** picks another preferred resolver while keeping the old
-one in the fallback pool.
+When a profile has several resolvers, newly spawned clones inherit that
+profile's enabled resolver list as their Smart Pool candidate set. Every query
+is planned by the pool; profile list order only contributes a soft scoring bias
+for the first resolver, never a sticky single-resolver choice. Per-clone and
+shared pool modes, strategies, capacity, duplication, probing and backoff are
+configured in **Settings → Smart Resolver Pool** (always on, no disable
+switch).
 
 ### Resolvers
 Reusable UDP DNS resolver list. Built-in presets are Google and GLO 1-4; custom
-UDP endpoints can also be added. Enable/disable, edit, reorder or delete
-entries; deletions are removed from profile/clone assignments. A clone normally
-prefers one randomly assigned resolver from its profile's list and keeps the
-others as fallbacks; a manual edit can reorder or extend that pool. The engine
-rotates through it on reconnect and pings each entry in diagnostics.
+UDP endpoints can also be added. Enable/disable, edit or delete entries;
+deletions are removed from profile/clone assignments. Enabled entries seed the
+shared Smart Pool; profile/clone assignments select the per-clone candidate
+list. All resolver sockets are long-lived protected UDP sockets managed by the
+pool, and background pool probes are the single resolver health system. DoT/DoH
+are future work; only UDP is accepted.
 
 ### Split tunneling
 Three modes: **All apps**, **Bypass selected apps**, **Only selected apps**.
@@ -291,7 +295,7 @@ Searchable installed-app list with select-all/clear. Self-exclusion is mandatory
 in all/bypass modes (`addDisallowedApplication(packageName)`); only mode uses
 `addAllowedApplication` for each selected package.
 
-### Load balancing
+### Clone load balancing
 * **Adaptive (recommended default)** — blends latency, active load, recent
   failures, priority and weight; the lowest score wins and the choice
   re-evaluates on every pick.
@@ -299,13 +303,19 @@ in all/bypass modes (`addDisallowedApplication(packageName)`); only mode uses
 * **Lowest load** — fewest active connections.
 * **Latency weighted** — lowest keep-alive RTT + connection bias.
 * **Failover / priority** — lowest priority value first.
-* Resolver scoring runs continuously; degraded or cooling-down resolvers are
-  rotated away from quickly and recovered by background probes, while
-  Quick resolver probe on connect finds a usable path sooner.
+* **Power of two (P2C)** — samples two clones and takes the better adaptive score.
 
 New connections only use healthy clones; degraded clones are used as a last
 resort. TCP setup retries up to three distinct clones before reporting failure.
 UDP is pinned and re-pinned independently.
+
+### Smart Resolver Pool Only
+Every DNS query goes through the Smart Resolver Pool. It supports `auto`,
+`round_robin`, `lowest_latency` and `weighted` strategies, learns per-resolver
+capacity with AIMD, backs off on REFUSED/SERVFAIL/timeouts/probe failures,
+duplicates queries (1–3) with first-valid-answer-wins, and probes resolvers in
+the background. Legacy preferred-resolver, sequential fallback and quick
+probe-on-connect paths are removed. See `docs/SMART_POOL.md`.
 
 ### Hotshare + QR
 While the VPN is connected, **Hotshare** can optionally share the existing
@@ -320,12 +330,15 @@ UDP. udpgw is never exposed. Use auth on untrusted networks; all shared clients
 use this phone's tunnel bandwidth.
 
 ### Diagnostics
-Shows per-clone and per-resolver RTT, live resolver health/score/success rate,
-failure streaks, timeouts and soft failures, plus UDP health
-(healthy/degraded/unavailable). One-tap actions re-probe resolvers and
-recover/re-probe individual clones without tearing down healthy clones.
-Also shows UDPGW status, pinned clone, datagram/failover counters and
-battery-optimization state.
+Shows the full per-resolver Smart Pool table (pool score, capacity, RTT,
+success rate, in-flight, backoff remaining timer, last error, query/rate-limit/
+timeout counters), pool state/active-total/best-worst summary, per-clone health
+and pool contribution, plus UDP health (healthy/degraded/unavailable).
+One-tap **Run diagnostics** probes clone reachability and **Recover / re-probe
+clone** recovers individual clones without tearing down healthy clones. Pool
+background probes are the single resolver health system (manual resolver
+re-probe buttons were removed). Also shows UDPGW status, pinned clone,
+datagram/failover counters and battery-optimization state.
 
 ### Keep-alive
 Configurable health-probe interval (seconds, minimum 10) and forward target
@@ -335,11 +348,6 @@ work. Target/channel rejection errors are treated as "transport alive", a single
 timeout no longer degrades a clone, and recent successful proxied traffic
 suppresses probe-timeout false positives. Two consecutive real failures mark the
 clone `Degraded`; three recycle only that clone's transport.
-
-### Diagnostics
-Measures overall reachability and per-clone/per-resolver RTT without restarting
-anything. Live resolver health and UDPGW status (including pinned clone health,
-datagram/failover counters) and battery-optimization state are shown.
 
 ### Logs
 Bounded in-memory ring (1500 lines), drained from Go every 800 ms. Filter by
@@ -359,14 +367,17 @@ keep normal back navigation. Minimize keeps the tunnel and UI state ready; Quit
 closes the task while the foreground VPN continues if connected.
 
 ### Settings
-Theme (system/light/dark), strategy (adaptive recommended default), MTU, SOCKS port,
+Theme (system/light/dark), clone load-balancing strategy, MTU, SOCKS port,
 health probe interval and target, VPN DNS1/DNS2, mapped DNS (default on), IPv6
 routing (default off), UDPGW toggle/port, sticky UDP, max connections, log
 level, automatic reconnect, battery helpers, profile export/import, reset
 traffic, live logs, **Hotshare**
-(LAN SOCKS5 toggle + optional auth), quick resolver probe-on-connect, and
-**Restore default settings** (confirmation dialog; profiles, resolvers and clones
-are preserved).
+(LAN SOCKS5 toggle + optional auth), **Smart Resolver Pool** (always-on mode,
+strategy, per-resolver in-flight cap, duplication, initial/min/max capacity,
+healthy/degraded probe intervals, recovery cooldown/successes), and
+**Restore default settings** (confirmation dialog; profiles, resolvers and
+clones are preserved). There is no Smart Pool disable switch, quick resolver
+probe, shuffle/force resolver override or resolver reorder control.
 
 **Transport & performance** exposes slow-DNS tuning: send/receive buffers
 (smux stream window + KCP window + socket buffers), preferred SSH cipher
@@ -381,10 +392,12 @@ because they are applied when a new DNS/SSH session is built.
 
 * **dnstt** is the original bamsoftware implementation, vendored from release
   `20260501` under `go/upstream/dnstt` and adapted into `go/core/dnsttclient`.
-  Each clone selects one of its configured UDP resolvers and
-  builds a fresh KCP/smux/Noise session with a new ClientID. Queries are TXT
-  records, the MTU is derived from the tunnel domain, and `OpenStream()` is the
-  SSH transport. DoH and DoT transports are not included in the app engine.
+  Each clone builds its tunnel over the Smart Pool transport: one protected
+  long-lived UDP socket per candidate resolver, per-query planning by the pool,
+  duplicate shadowing, and outcome feedback. A fresh KCP/smux/Noise session
+  with a new ClientID is built on connect. Queries are TXT records, the MTU is
+  derived from the tunnel domain, and `OpenStream()` is the SSH transport.
+  DoH and DoT transports are not included (future work); only UDP is supported.
 * **SSH** uses `golang.org/x/crypto/ssh` with password and/or private-key auth.
   Channels are opened per SOCKS connection; a single SSH transport is shared by
   all channels of that clone, and a dead transport is recycled without touching
@@ -568,12 +581,18 @@ file (when needed for diagnostics) is produced at
 6. Disable one clone and verify the others keep serving without dropping.
 7. Edit the disabled clone's resolver list and confirm only that clone is
    reconciled.
-8. Run **Diagnostics**; verify per-clone and per-resolver RTT.
+8. Run **Diagnostics**; verify the full Smart Pool per-resolver table (score,
+   capacity, RTT, success %, in-flight, backoff timer, last error) and pool
+   state/active-total/best-worst summary; verify clone cards show pool queries
+   and capacity usage.
 9. Test split tunneling in both bypass and only modes.
 10. Toggle UDP-heavy traffic (e.g. a game/voice app) and watch the UDPGW pin and
     failover counters.
-11. Duplicate a clone and use **Shuffle resolver**; confirm only non-current
-    resolvers are picked when alternatives exist.
+11. Duplicate a clone and confirm it inherits the profile resolver pool; vary
+    load and confirm Dashboard shows **Balancing**, active/total `n/n`, and
+    per-resolver in-flight respects the configured cap. Confirm Settings has no
+    Smart Pool disable switch, no Shuffle resolver, no reorder and no quick
+    resolver probe.
 12. Export one profile, re-import the string, and confirm the profile is added
     while the existing profiles are untouched.
 13. Use **Clear / delete clones** with “All clones” and with a single profile

@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"errors"
-	"math"
 	"net"
 	"sort"
 	"strings"
@@ -39,9 +38,8 @@ type resolverStats struct {
 }
 
 // resolverPool keeps continuous per-resolver health scores shared by every
-// clone. It is the source of truth for resolver spread, cooldowns and
-// background probing of fallback resolvers, and owns the live Smart Resolver
-// Pool state (capacity learning, per-query balancing and backoff).
+// clone. Smart Pool Only: it is the single source of truth for resolver
+// selection, capacity learning, backoff, telemetry and background probing.
 type resolverPool struct {
 	eng *Engine
 
@@ -55,6 +53,7 @@ type resolverPool struct {
 	smartDuplicated     int64
 	smartRateLimited    int64
 	smartTimeouts       int64
+	smartCloneQueries   map[string]int64
 	smartLastDecision   string
 	smartLastDecisionAt time.Time
 	smartLastLog        time.Time
@@ -62,10 +61,11 @@ type resolverPool struct {
 
 func newResolverPool(e *Engine) *resolverPool {
 	return &resolverPool{
-		eng:       e,
-		stats:     map[string]*resolverStats{},
-		lastNudge: map[string]time.Time{},
-		smartCfg:  defaultConfig().SmartPool,
+		eng:               e,
+		stats:             map[string]*resolverStats{},
+		lastNudge:         map[string]time.Time{},
+		smartCloneQueries: map[string]int64{},
+		smartCfg:          defaultConfig().SmartPool,
 	}
 }
 
@@ -76,7 +76,12 @@ func resolverKey(r ResolverConfig) string {
 func (p *resolverPool) syncConfig(cfg Config) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.smartCfg = cfg.SmartPool
+	smart := cfg.SmartPool
+	smart.normalize() // Smart Pool Only: forces Enabled=true and fills defaults
+	p.smartCfg = smart
+	if p.smartCloneQueries == nil {
+		p.smartCloneQueries = map[string]int64{}
+	}
 	for _, old := range p.stats {
 		old.global = false
 		old.preferred = 0
@@ -109,10 +114,10 @@ func (p *resolverPool) syncConfig(cfg Config) {
 			}
 		}
 	}
-	if p.smartCfg.Enabled && p.smartCfg.Mode == SmartModeShared {
+	if p.smartCfg.Mode == SmartModeShared {
 		// Only the shared pool consumes the top-level resolver list. Keeping
 		// it out of the stats map otherwise avoids background probes for
-		// resolvers no tunnel can use in per-clone mode or when disabled.
+		// resolvers no tunnel can use in per-clone mode.
 		for _, r := range cfg.Resolvers {
 			upsert(r, true)
 		}
@@ -238,16 +243,7 @@ func (p *resolverPool) recordProbe(key string, rtt time.Duration, err error, tim
 	} else {
 		p.recordSuccess(key, rtt)
 	}
-	if p.smartCfgEnabled() {
-		p.smartApplyProbe(key, err == nil, rtt)
-	}
-}
-
-func (p *resolverPool) smartCfgEnabled() bool {
-	p.mu.Lock()
-	enabled := p.smartCfg.Enabled
-	p.mu.Unlock()
-	return enabled
+	p.smartApplyProbe(key, err == nil, rtt)
 }
 
 func (p *resolverPool) scoreLocked(st *resolverStats, now time.Time) float64 {
@@ -308,11 +304,9 @@ func (p *resolverPool) hasDegraded() bool {
 		if st.consecutiveFailures > 0 || st.softFailures > 0 || now.Before(st.cooldownUntil) {
 			return true
 		}
-		if p.smartCfg.Enabled {
-			switch p.smartStateLocked(st, now) {
-			case "degraded", "recovering", "backoff":
-				return true
-			}
+		switch p.smartStateLocked(st, now) {
+		case "degraded", "recovering", "backoff":
+			return true
 		}
 	}
 	return false
@@ -350,13 +344,16 @@ func (p *resolverPool) snapshotLocked(st *resolverStats, now time.Time) Resolver
 		lastProbeMs = st.lastProbe.UnixMilli()
 	}
 	poolState := p.stateLocked(st, now)
-	if p.smartCfg.Enabled {
-		p.smartTickLocked(st, now)
-		poolState = p.smartStateLocked(st, now)
-	}
+	p.smartTickLocked(st, now)
+	poolState = p.smartStateLocked(st, now)
 	backoffUntilMs := int64(0)
 	if !st.smart.backoffUntil.IsZero() {
 		backoffUntilMs = st.smart.backoffUntil.UnixMilli()
+	}
+	poolSuccessRate := 0.0
+	poolSamples := st.smart.smartSuccess + st.smart.smartFailures
+	if poolSamples > 0 {
+		poolSuccessRate = float64(st.smart.smartSuccess) / float64(poolSamples)
 	}
 	return ResolverSnapshot{
 		ID:                  st.cfg.ID,
@@ -380,8 +377,10 @@ func (p *resolverPool) snapshotLocked(st *resolverStats, now time.Time) Resolver
 		Global:              st.global,
 		PoolState:           poolState,
 		PoolScore:           p.smartScoreLocked(st, now),
+		PoolSuccessRate:     poolSuccessRate,
 		CapacityQPS:         st.smart.capacityQPS,
 		RecentQPS:           st.smart.recentQPS,
+		Inflight:            st.smart.inflight,
 		PoolQueries:         st.smart.queries,
 		PoolSuccesses:       st.smart.smartSuccess,
 		PoolFailures:        st.smart.smartFailures,
@@ -432,109 +431,47 @@ func (p *resolverPool) health(r ResolverConfig) (string, int64) {
 	return snap.State, snap.Score
 }
 
-func resolverJitter(cloneID string, index int) float64 {
-	var h uint32 = 2166136261
-	for i := 0; i < len(cloneID); i++ {
-		h ^= uint32(cloneID[i])
-		h *= 16777619
-	}
-	h ^= uint32(index) * 2654435761
-	return float64(h%997) / 100.0 // 0..9.96 ms deterministic tie-breaker
-}
-
-func (p *resolverPool) choose(cfg CloneConfig, cloneID string) *ResolverConfig {
-	if len(cfg.Resolvers) == 0 {
-		return nil
-	}
-	if len(cfg.Resolvers) == 1 {
-		r := cfg.Resolvers[0]
-		return &r
+// cloneContribution returns the per-clone pool telemetry shown on clone cards:
+// how many queries this clone has planned and the current utilisation of its
+// candidate resolvers relative to their learned capacity.
+func (p *resolverPool) cloneContribution(c CloneConfig) (queries int64, capacityUsage float64) {
+	if p == nil {
+		return 0, 0
 	}
 	now := time.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	bestIndex := 0
-	bestScore := math.MaxFloat64
-	for i, r := range cfg.Resolvers {
-		key := resolverKey(r)
-		score := 350.0
-		if st := p.stats[key]; st != nil {
-			score = p.scoreLocked(st, now)
-			otherPreferred := st.preferred
-			if i == 0 && otherPreferred > 0 {
-				otherPreferred-- // this clone itself is included in preferred counts
-			}
-			usage := st.active + otherPreferred
-			if usage < 0 {
-				usage = 0
-			}
-			score += float64(usage) * 115.0
+	queries = p.smartCloneQueries[c.ID]
+	cands := p.smartCandidateStatsLocked(smartPlanRequest{CloneID: c.ID, Assigned: c.Resolvers})
+	totalCap := 0.0
+	totalLoad := 0.0
+	minCap := p.minCapacityLocked()
+	for _, st := range cands {
+		p.smartTickLocked(st, now)
+		cap := st.smart.capacityQPS
+		if cap < minCap {
+			cap = minCap
 		}
-		if i == 0 {
-			score -= 20.0
-		}
-		score += resolverJitter(cloneID, i)
-		if score < bestScore {
-			bestScore = score
-			bestIndex = i
-		}
+		totalCap += cap
+		totalLoad += st.smart.recentQPS + float64(st.smart.inflight)
 	}
-	r := cfg.Resolvers[bestIndex]
-	return &r
-}
-
-func (p *resolverPool) quickChoose(ctx context.Context, e *Engine, c *clone) *ResolverConfig {
-	if len(c.cfg.Resolvers) < 2 || ctx == nil || e == nil {
-		return p.choose(c.cfg, c.cfg.ID)
+	if totalCap <= 0 {
+		return queries, 0
 	}
-	now := time.Now()
-	jobs := make([]ResolverConfig, 0, 3)
-	p.mu.Lock()
-	for i, r := range c.cfg.Resolvers {
-		if i >= 3 {
-			break
-		}
-		st := p.stats[resolverKey(r)]
-		stale := st == nil || (!st.hasRTT && st.successes+st.failures == 0) ||
-			now.Sub(st.lastProbe) > 15*time.Second || now.Before(st.cooldownUntil)
-		if stale {
-			jobs = append(jobs, r)
-		}
-	}
-	p.mu.Unlock()
-	if len(jobs) == 0 {
-		return p.choose(c.cfg, c.cfg.ID)
-	}
-	const timeout = 1800 * time.Millisecond
-	var wg sync.WaitGroup
-	for _, r := range jobs {
-		wg.Add(1)
-		go func(r ResolverConfig) {
-			defer wg.Done()
-			probeCtx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			start := time.Now()
-			err := resolverProbe(probeCtx, e, r, timeout)
-			key := resolverKey(r)
-			if err != nil {
-				if errors.Is(ctx.Err(), context.Canceled) {
-					return
-				}
-				p.recordProbe(key, 0, err, isTimeoutError(err, probeCtx))
-				return
-			}
-			p.recordProbe(key, time.Since(start), nil, false)
-		}(r)
-	}
-	wg.Wait()
-	return p.choose(c.cfg, c.cfg.ID)
+	capacityUsage = clampFloat(totalLoad/totalCap, 0, 1)
+	return queries, capacityUsage
 }
 
 func (p *resolverPool) probeInterval() time.Duration {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	interval := p.probeIntervalLocked()
-	return interval
+	return p.probeIntervalLocked()
+}
+
+func (p *resolverPool) degradedProbeInterval() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.degradedProbeIntervalLocked()
 }
 
 func (p *resolverPool) startProbeLoop(ctx context.Context) {
@@ -548,8 +485,8 @@ func (p *resolverPool) startProbeLoop(ctx context.Context) {
 			case <-timer.C:
 				p.probeDue(ctx, 4)
 				interval := p.probeInterval()
-				if p.hasDegraded() && interval > 5*time.Second {
-					interval = 5 * time.Second
+				if p.hasDegraded() {
+					interval = p.degradedProbeInterval()
 				}
 				timer.Reset(interval)
 			}
@@ -562,9 +499,14 @@ func (p *resolverPool) probeDue(ctx context.Context, limit int) {
 		return
 	}
 	now := time.Now()
-	minGap := 5 * time.Second
+	minGap := p.probeInterval()
 	if p.hasDegraded() {
-		minGap = 3 * time.Second
+		minGap = p.degradedProbeInterval()
+	}
+	// Allow small timer jitter around the configured interval.
+	minGap = minGap * 3 / 4
+	if minGap < time.Second {
+		minGap = time.Second
 	}
 	type candidate struct {
 		r    ResolverConfig
@@ -593,14 +535,12 @@ func (p *resolverPool) probeDue(ctx context.Context, limit int) {
 				rank = 1
 			}
 		}
-		if p.smartCfg.Enabled {
-			switch p.smartStateLocked(st, now) {
-			case "backoff":
-				rank = 4
-			case "degraded", "recovering":
-				if rank < 3 {
-					rank = 3
-				}
+	switch p.smartStateLocked(st, now) {
+		case "backoff":
+			rank = 4
+		case "degraded", "recovering":
+			if rank < 3 {
+				rank = 3
 			}
 		}
 		cands = append(cands, candidate{r: st.cfg, rank: rank, last: st.lastProbe})

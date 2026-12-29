@@ -29,6 +29,9 @@ type CloneSnapshot struct {
 	UdpGwVerifiedAtMs int64 `json:"udpgwVerifiedAtMs"`
 	LastError       string  `json:"lastError"`
 	UptimeMs        int64   `json:"uptimeMs"`
+	// Smart Pool contribution for clone cards.
+	PoolQueries       int64   `json:"poolQueries"`
+	PoolCapacityUsage float64 `json:"poolCapacityUsage"`
 }
 
 // ResolverSnapshot is the live per-resolver health row.
@@ -56,8 +59,10 @@ type ResolverSnapshot struct {
 	Global         bool    `json:"global"`
 	PoolState      string  `json:"poolState"`
 	PoolScore      float64 `json:"poolScore"`
+	PoolSuccessRate float64 `json:"poolSuccessRate"`
 	CapacityQPS    float64 `json:"capacityQps"`
 	RecentQPS      float64 `json:"recentQps"`
+	Inflight       int     `json:"inflight"`
 	PoolQueries    int64   `json:"poolQueries"`
 	PoolSuccesses  int64   `json:"poolSuccesses"`
 	PoolFailures   int64   `json:"poolFailures"`
@@ -68,7 +73,7 @@ type ResolverSnapshot struct {
 }
 
 // SmartPoolSnapshot summarizes the live smart resolver pool for dashboards and
-// diagnostics. Backend is one of disabled, idle, balancing or backing_off.
+// diagnostics. Backend is one of idle, balancing or backing_off.
 type SmartPoolSnapshot struct {
 	Enabled             bool   `json:"enabled"`
 	Mode                string `json:"mode"`
@@ -77,6 +82,7 @@ type SmartPoolSnapshot struct {
 	MaxConcurrent       int    `json:"maxConcurrent"`
 	QueryDuplication    int    `json:"queryDuplication"`
 	ProbeIntervalSec    int    `json:"probeIntervalSec"`
+	DegradedProbeSec    int    `json:"degradedProbeIntervalSec"`
 	RecoveryCooldownSec int    `json:"recoveryCooldownSec"`
 	Total               int    `json:"total"`
 	Active              int    `json:"active"`
@@ -87,8 +93,12 @@ type SmartPoolSnapshot struct {
 	Duplicated          int64  `json:"duplicated"`
 	RateLimited         int64  `json:"rateLimited"`
 	Timeouts            int64  `json:"timeouts"`
-	LastDecision        string `json:"lastDecision"`
-	LastDecisionMs      int64  `json:"lastDecisionMs"`
+	LastDecision        string  `json:"lastDecision"`
+	LastDecisionMs      int64   `json:"lastDecisionMs"`
+	BestResolver        string  `json:"bestResolver"`
+	WorstResolver       string  `json:"worstResolver"`
+	BestScore           float64 `json:"bestScore"`
+	WorstScore          float64 `json:"worstScore"`
 }
 
 // UdpGwSnapshot is the sticky UDP gateway status.
