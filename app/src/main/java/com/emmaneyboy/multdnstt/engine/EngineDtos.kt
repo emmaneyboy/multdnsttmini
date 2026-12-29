@@ -51,6 +51,18 @@ data class EngineShare(
 )
 
 @Serializable
+data class EngineSmartPool(
+    val enabled: Boolean = false,
+    val mode: String = "per_clone",
+    val strategy: String = "auto",
+    val maxConcurrent: Int = 8,
+    val queryDuplication: Int = 1,
+    val probeIntervalSec: Int = 20,
+    val recoveryCooldownSec: Int = 15,
+    val recoverySuccesses: Int = 2,
+)
+
+@Serializable
 data class EngineConfig(
     val strategy: String = "adaptive",
     val balancerProfile: String = "balanced",
@@ -88,6 +100,8 @@ data class EngineConfig(
     val quickProbeOnConnect: Boolean = true,
     val dnsPollIntervalMs: Int = 500,
     val dnsMaxPollIntervalMs: Int = 10000,
+    val smartPool: EngineSmartPool = EngineSmartPool(),
+    val resolvers: List<EngineResolver> = emptyList(),
     val clones: List<EngineClone> = emptyList(),
 )
 
@@ -144,6 +158,42 @@ data class ResolverSnapshot(
     val preferredClones: Int = 0,
     val lastError: String = "",
     val lastProbeMs: Long = 0,
+    // Smart Resolver Pool telemetry.
+    val global: Boolean = false,
+    val poolState: String = "unknown",
+    val poolScore: Double = 0.0,
+    val capacityQps: Double = 0.0,
+    val recentQps: Double = 0.0,
+    val poolQueries: Long = 0,
+    val poolSuccesses: Long = 0,
+    val poolFailures: Long = 0,
+    val rateLimited: Long = 0,
+    val poolTimeouts: Long = 0,
+    val backoffUntilMs: Long = 0,
+    val cooldownReason: String = "",
+)
+
+@Serializable
+data class SmartPoolSnapshot(
+    val enabled: Boolean = false,
+    val mode: String = "per_clone",
+    val strategy: String = "auto",
+    val backend: String = "disabled",
+    val maxConcurrent: Int = 8,
+    val queryDuplication: Int = 1,
+    val probeIntervalSec: Int = 20,
+    val recoveryCooldownSec: Int = 15,
+    val total: Int = 0,
+    val active: Int = 0,
+    val healthy: Int = 0,
+    val degraded: Int = 0,
+    val backoff: Int = 0,
+    val queries: Long = 0,
+    val duplicated: Long = 0,
+    val rateLimited: Long = 0,
+    val timeouts: Long = 0,
+    val lastDecision: String = "",
+    val lastDecisionMs: Long = 0,
 )
 
 @Serializable
@@ -227,6 +277,7 @@ data class EngineSnapshot(
     val resolvers: List<ResolverSnapshot> = emptyList(),
     val clones: List<CloneSnapshot> = emptyList(),
     val balancer: BalancerSnapshot = BalancerSnapshot(),
+    val smartPool: SmartPoolSnapshot = SmartPoolSnapshot(),
 ) {
     val totalBytes: Long get() = totalTxBytes + totalRxBytes
 }

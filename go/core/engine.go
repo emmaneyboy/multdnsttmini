@@ -555,6 +555,7 @@ func (e *Engine) Snapshot() string {
 	}
 	if resolvers != nil {
 		snap.Resolvers = resolvers.snapshot()
+		snap.SmartPool = resolvers.smartSnapshot()
 	}
 	if snap.Resolvers == nil {
 		snap.Resolvers = []ResolverSnapshot{}

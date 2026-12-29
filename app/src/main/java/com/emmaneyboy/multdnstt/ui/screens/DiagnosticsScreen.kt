@@ -37,6 +37,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.data.model.BalancerProfile
+import com.emmaneyboy.multdnstt.data.model.SmartPoolMode
+import com.emmaneyboy.multdnstt.data.model.SmartPoolStrategy
 import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.KeyValueRow
@@ -119,6 +121,45 @@ fun DiagnosticsScreen(vm: MainViewModel) {
             }
         }
 
+        item {
+            val pool = snapshot.smartPool
+            SectionCard(
+                title = "Smart Resolver Pool",
+                subtitle = "Live per-query load balancing, capacity learning and rate-limit backoff.",
+                action = { StateChip(if (pool.enabled) pool.backend.ifBlank { "idle" } else "disabled") },
+            ) {
+                KeyValueRow("Mode", SmartPoolMode.fromWire(pool.mode).label)
+                KeyValueRow("Strategy", SmartPoolStrategy.fromWire(pool.strategy).label)
+                KeyValueRow("Backend", pool.backend.ifBlank { "unknown" })
+                KeyValueRow(
+                    "Pool size",
+                    "${pool.active} active / ${pool.total} total · ${pool.healthy} healthy, ${pool.degraded} degraded, ${pool.backoff} backoff",
+                )
+                KeyValueRow(
+                    "Queries",
+                    "${formatCount(pool.queries)} total · ${formatCount(pool.duplicated)} duplicated",
+                )
+                KeyValueRow(
+                    "Pressure",
+                    "${formatCount(pool.rateLimited)} rate-limited · ${formatCount(pool.timeouts)} timeouts",
+                )
+                KeyValueRow(
+                    "Policy",
+                    "dup ×${pool.queryDuplication} · max ${pool.maxConcurrent} · probe ${pool.probeIntervalSec}s · recovery ${pool.recoveryCooldownSec}s",
+                )
+                if (pool.lastDecision.isNotBlank()) {
+                    KeyValueRow("Last decision", pool.lastDecision)
+                }
+                if (pool.backend == "backing_off") {
+                    Text(
+                        "Backoff active: degraded or rate-limited resolvers are excluded while background probes test recovery.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+            }
+        }
+
         if (snapshot.resolvers.isNotEmpty()) {
             item {
                 Text("Resolver health (live)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
@@ -127,11 +168,16 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                 SectionCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         StateChip(resolver.state)
+                        if (resolver.poolState.isNotBlank() && snapshot.smartPool.enabled) {
+                            Spacer(Modifier.width(6.dp))
+                            StateChip(resolver.poolState)
+                        }
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
                             Text(resolver.name.ifBlank { resolver.address }, style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "${resolver.type.uppercase()} · ${resolver.address}",
+                                "${resolver.type.uppercase()} · ${resolver.address}" +
+                                    if (resolver.global) " · global" else "",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -145,6 +191,26 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (snapshot.smartPool.enabled) {
+                        Text(
+                            "Pool score " + String.format(Locale.US, "%.1f", resolver.poolScore) +
+                                " · capacity " + String.format(Locale.US, "%.1f", resolver.capacityQps) +
+                                " qps · recent " + String.format(Locale.US, "%.2f", resolver.recentQps) +
+                                " qps · queries ${formatCount(resolver.poolQueries)}" +
+                                " · rate-limited ${formatCount(resolver.rateLimited)}" +
+                                " · pool timeouts ${formatCount(resolver.poolTimeouts)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (resolver.cooldownReason.isNotBlank()) {
+                            Text(
+                                "Backoff: ${resolver.cooldownReason}" +
+                                    if (resolver.backoffUntilMs > 0) " until ${resolver.backoffUntilMs} ms" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.tertiary,
+                            )
+                        }
+                    }
                     if (resolver.lastError.isNotBlank()) {
                         Text(
                             resolver.lastError,

@@ -338,11 +338,12 @@ fun StatCard(
 private fun stateColors(state: String): Pair<Color, Color> {
     val scheme = MaterialTheme.colorScheme
     return when (state.lowercase()) {
-        "healthy" -> scheme.primaryContainer to scheme.onPrimaryContainer
-        "degraded" -> scheme.tertiaryContainer to scheme.onTertiaryContainer
+        "healthy", "balancing" -> scheme.primaryContainer to scheme.onPrimaryContainer
+        "degraded", "recovering", "backing_off" -> scheme.tertiaryContainer to scheme.onTertiaryContainer
+        "backoff" -> scheme.errorContainer to scheme.onErrorContainer
         "connecting", "reconnecting" -> scheme.secondaryContainer to scheme.onSecondaryContainer
         "quarantined", "failed", "error", "down" -> scheme.errorContainer to scheme.onErrorContainer
-        "disabled" -> scheme.surfaceVariant to scheme.onSurfaceVariant
+        "disabled", "idle" -> scheme.surfaceVariant to scheme.onSurfaceVariant
         else -> scheme.surfaceVariant to scheme.onSurfaceVariant
     }
 }

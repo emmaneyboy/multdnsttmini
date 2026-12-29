@@ -25,6 +25,34 @@ const (
 	StrategyP2C               = "p2c"
 )
 
+// Smart resolver pool modes.
+const (
+	SmartModePerClone = "per_clone"
+	SmartModeShared   = "shared"
+)
+
+// Smart resolver pool query distribution strategies.
+const (
+	SmartStrategyAuto          = "auto"
+	SmartStrategyRoundRobin    = "round_robin"
+	SmartStrategyLowestLatency = "lowest_latency"
+	SmartStrategyWeighted      = "weighted"
+)
+
+// SmartPoolConfig controls the live resolver pool that distributes individual
+// DNS queries across resolvers. Only Enabled changes the transport shape and is
+// part of transportFingerprint; the remaining fields are live policy.
+type SmartPoolConfig struct {
+	Enabled             bool   `json:"enabled"`
+	Mode                string `json:"mode"`       // per_clone | shared
+	Strategy            string `json:"strategy"`   // auto | round_robin | lowest_latency | weighted
+	MaxConcurrent       int    `json:"maxConcurrent"`
+	QueryDuplication    int    `json:"queryDuplication"`
+	ProbeIntervalSec    int    `json:"probeIntervalSec"`
+	RecoveryCooldownSec int    `json:"recoveryCooldownSec"`
+	RecoverySuccesses   int    `json:"recoverySuccesses"`
+}
+
 // Connection stability defaults. These are the policy defaults used when a
 // config document omits the fields, so older configuration documents stay
 // compatible.
@@ -140,6 +168,11 @@ type Config struct {
 	DNSPollIntervalMs    int    `json:"dnsPollIntervalMs"`
 	DNSMaxPollIntervalMs int    `json:"dnsMaxPollIntervalMs"`
 
+	// Smart resolver pool. Global enabled resolvers are listed in Resolvers so
+	// shared-pool mode can spread queries beyond any single clone's assignment.
+	SmartPool SmartPoolConfig `json:"smartPool"`
+	Resolvers []ResolverConfig `json:"resolvers,omitempty"`
+
 	Clones []CloneConfig `json:"clones"`
 }
 
@@ -161,6 +194,15 @@ func defaultConfig() Config {
 		KCPNoDelay:           false,
 		DNSPollIntervalMs:    500,
 		DNSMaxPollIntervalMs: 10000,
+		SmartPool: SmartPoolConfig{
+			Mode:                SmartModePerClone,
+			Strategy:            SmartStrategyAuto,
+			MaxConcurrent:       8,
+			QueryDuplication:    1,
+			ProbeIntervalSec:    20,
+			RecoveryCooldownSec: 15,
+			RecoverySuccesses:   2,
+		},
 
 		HealthCheckTimeoutSec:              defaultHealthCheckTimeoutSec,
 		HealthCheckFailuresBeforeReconnect: defaultHealthCheckFailuresBeforeReconnect,
@@ -284,8 +326,86 @@ func (c *Config) applyDefaults() {
 	c.Strategy = normalizeStrategy(c.Strategy)
 	c.BalancerProfile = normalizeBalancerProfile(c.BalancerProfile)
 	c.LogLevel = normalizeLevel(c.LogLevel)
+	c.SmartPool.normalize()
+	c.Resolvers = normalizeResolverList(c.Resolvers)
 	for i := range c.Clones {
 		c.Clones[i].applyDefaults()
+	}
+}
+
+func (s *SmartPoolConfig) normalize() {
+	s.Mode = normalizeSmartPoolMode(s.Mode)
+	s.Strategy = normalizeSmartPoolStrategy(s.Strategy)
+	if s.MaxConcurrent <= 0 {
+		s.MaxConcurrent = 8
+	}
+	s.MaxConcurrent = clampInt(s.MaxConcurrent, 1, 32)
+	if s.QueryDuplication <= 0 {
+		s.QueryDuplication = 1
+	}
+	s.QueryDuplication = clampInt(s.QueryDuplication, 1, 3)
+	if s.ProbeIntervalSec <= 0 {
+		s.ProbeIntervalSec = 20
+	}
+	s.ProbeIntervalSec = clampInt(s.ProbeIntervalSec, 5, 300)
+	if s.RecoveryCooldownSec <= 0 {
+		s.RecoveryCooldownSec = 15
+	}
+	s.RecoveryCooldownSec = clampInt(s.RecoveryCooldownSec, 5, 600)
+	if s.RecoverySuccesses <= 0 {
+		s.RecoverySuccesses = 2
+	}
+	s.RecoverySuccesses = clampInt(s.RecoverySuccesses, 1, 10)
+}
+
+func normalizeSmartPoolMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "shared", "global", "pool":
+		return SmartModeShared
+	case "per_clone", "per-clone", "perclone", "mini", "per_clone_mini_pool", "":
+		return SmartModePerClone
+	default:
+		return SmartModePerClone
+	}
+}
+
+// effectiveSmartPoolMode is included in the transport fingerprint only while
+// the pool is enabled; changing the mode swaps each tunnel's socket candidate
+// set, so those tunnels must be rebuilt. Other smart-pool fields are live.
+func effectiveSmartPoolMode(s SmartPoolConfig) string {
+	if !s.Enabled {
+		return ""
+	}
+	return s.Mode
+}
+
+// effectiveSmartPoolResolvers includes the shared-pool resolver list in the
+// transport fingerprint so adding or removing a shared resolver opens/closes
+// its protected socket on the next reconcile. Clone-local resolver changes
+// are already covered by fingerprintClone.
+func (c Config) effectiveSmartPoolResolvers() string {
+	if !c.SmartPool.Enabled || c.SmartPool.Mode != SmartModeShared {
+		return ""
+	}
+	keys := make([]string, 0, len(c.Resolvers))
+	for _, r := range c.Resolvers {
+		keys = append(keys, resolverKey(r))
+	}
+	return strings.Join(keys, ",")
+}
+
+func normalizeSmartPoolStrategy(strategy string) string {
+	switch strings.ToLower(strings.TrimSpace(strategy)) {
+	case "round_robin", "roundrobin", "rr":
+		return SmartStrategyRoundRobin
+	case "lowest_latency", "lowest-latency", "latency", "rtt":
+		return SmartStrategyLowestLatency
+	case "weighted", "capacity", "capacity_weighted":
+		return SmartStrategyWeighted
+	case "auto", "smart", "adaptive", "":
+		return SmartStrategyAuto
+	default:
+		return SmartStrategyAuto
 	}
 }
 
@@ -307,6 +427,15 @@ func (c *Config) validate() error {
 					resolver.Type,
 				)
 			}
+		}
+	}
+	for _, resolver := range c.Resolvers {
+		if resolver.Type != "udp" {
+			return fmt.Errorf(
+				"resolver %q has unsupported resolver type %q; only udp is supported",
+				resolver.Address,
+				resolver.Type,
+			)
 		}
 	}
 	if _, err := url.Parse("http://" + net.JoinHostPort(c.SocksHost, strconv.Itoa(c.SocksPort))); err != nil {
@@ -373,6 +502,27 @@ func (c *CloneConfig) applyDefaults() {
 		out = append(out, r)
 	}
 	c.Resolvers = out
+}
+
+func normalizeResolverList(list []ResolverConfig) []ResolverConfig {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]ResolverConfig, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for _, r := range list {
+		r = normalizeResolver(r)
+		if r.Address == "" {
+			continue
+		}
+		key := resolverKey(r)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, r)
+	}
+	return out
 }
 
 func normalizeResolver(r ResolverConfig) ResolverConfig {
@@ -500,6 +650,9 @@ func (c Config) transportFingerprint() string {
 		KCPNoDelay           bool
 		DNSPollIntervalMs    int
 		DNSMaxPollIntervalMs int
+		SmartPoolEnabled     bool
+		SmartPoolMode        string
+		SmartPoolResolvers   string
 	}{
 		SendBufferKB:         c.SendBufferKB,
 		RecvBufferKB:         c.RecvBufferKB,
@@ -509,6 +662,9 @@ func (c Config) transportFingerprint() string {
 		KCPNoDelay:           c.KCPNoDelay,
 		DNSPollIntervalMs:    c.DNSPollIntervalMs,
 		DNSMaxPollIntervalMs: c.DNSMaxPollIntervalMs,
+		SmartPoolEnabled:     c.SmartPool.Enabled,
+		SmartPoolMode:        effectiveSmartPoolMode(c.SmartPool),
+		SmartPoolResolvers:   c.effectiveSmartPoolResolvers(),
 	}
 	data, _ := json.Marshal(payload)
 	sum := sha256.Sum256(data)

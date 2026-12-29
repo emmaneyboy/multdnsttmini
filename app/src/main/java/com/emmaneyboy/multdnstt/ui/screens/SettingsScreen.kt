@@ -31,6 +31,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.BuildConfig
 import com.emmaneyboy.multdnstt.data.model.AppSettings
 import com.emmaneyboy.multdnstt.data.model.BalancerProfile
+import com.emmaneyboy.multdnstt.data.model.SmartPoolMode
+import com.emmaneyboy.multdnstt.data.model.SmartPoolStrategy
 import com.emmaneyboy.multdnstt.data.model.SshCipher
 import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.data.model.ThemeMode
@@ -90,6 +92,15 @@ fun SettingsScreen(vm: MainViewModel) {
                 quickResolverProbe = draft.quickResolverProbe,
                 dnsPollIntervalMs = draft.dnsPollIntervalMs,
                 dnsMaxPollIntervalMs = draft.dnsMaxPollIntervalMs,
+                smartPool = draft.smartPool.copy(
+                    mode = SmartPoolMode.fromWire(draft.smartPool.mode).wire,
+                    strategy = SmartPoolStrategy.fromWire(draft.smartPool.strategy).wire,
+                    maxConcurrent = draft.smartPool.maxConcurrent.coerceIn(1, 32),
+                    queryDuplication = draft.smartPool.queryDuplication.coerceIn(1, 3),
+                    probeIntervalSec = draft.smartPool.probeIntervalSec.coerceIn(5, 300),
+                    recoveryCooldownSec = draft.smartPool.recoveryCooldownSec.coerceIn(5, 600),
+                    recoverySuccesses = draft.smartPool.recoverySuccesses.coerceIn(1, 10),
+                ),
             )
         }
     }
@@ -190,6 +201,136 @@ fun SettingsScreen(vm: MainViewModel) {
                     subtitle = "Probe unmeasured assigned resolvers briefly on the first connect so the first usable path appears sooner.",
                     checked = draft.quickResolverProbe,
                     onCheckedChange = { draft = draft.copy(quickResolverProbe = it) },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
+                    OutlinedButton(
+                        enabled = draftDirty,
+                        onClick = {
+                            draft = settings
+                            vm.notifyActionCompleted("Unsaved settings discarded")
+                        },
+                    ) { Text("Discard") }
+                }
+            }
+        }
+
+        item {
+            CollapsibleCard(
+                title = "Smart Resolver Pool",
+                subtitle = "Spread individual DNS queries across healthy resolvers, learn capacity and back off rate-limited ones.",
+            ) {
+                LabeledSwitch(
+                    title = "Enable Smart Resolver Pool",
+                    subtitle = "Per-query balancing, capacity learning, rate-limit detection and background recovery. " +
+                        "Toggling this or changing the mode recycles clones on Apply; policy fields apply live.",
+                    checked = draft.smartPool.enabled,
+                    onCheckedChange = {
+                        draft = draft.copy(smartPool = draft.smartPool.copy(enabled = it))
+                    },
+                )
+                Text("Pool mode", style = MaterialTheme.typography.labelLarge)
+                ChoiceChips(
+                    options = SmartPoolMode.entries.map { it.wire to it.label },
+                    selected = SmartPoolMode.fromWire(draft.smartPool.mode).wire,
+                    onSelect = { value ->
+                        draft = draft.copy(
+                            smartPool = draft.smartPool.copy(mode = SmartPoolMode.fromWire(value).wire),
+                        )
+                    },
+                )
+                Text(
+                    SmartPoolMode.fromWire(draft.smartPool.mode).description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text("Load-balance strategy", style = MaterialTheme.typography.labelLarge)
+                ChoiceChips(
+                    options = SmartPoolStrategy.entries.map { it.wire to it.label },
+                    selected = SmartPoolStrategy.fromWire(draft.smartPool.strategy).wire,
+                    onSelect = { value ->
+                        draft = draft.copy(
+                            smartPool = draft.smartPool.copy(strategy = SmartPoolStrategy.fromWire(value).wire),
+                        )
+                    },
+                )
+                Text(
+                    SmartPoolStrategy.fromWire(draft.smartPool.strategy).description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider()
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField(
+                        "Max concurrent resolvers",
+                        draft.smartPool.maxConcurrent,
+                        {
+                            draft = draft.copy(
+                                smartPool = draft.smartPool.copy(maxConcurrent = it.coerceIn(1, 32)),
+                            )
+                        },
+                        Modifier.weight(1f),
+                        supportingText = "Active scored subset (1–32)",
+                    )
+                    NumberField(
+                        "Query duplication",
+                        draft.smartPool.queryDuplication,
+                        {
+                            draft = draft.copy(
+                                smartPool = draft.smartPool.copy(queryDuplication = it.coerceIn(1, 3)),
+                            )
+                        },
+                        Modifier.weight(1f),
+                        supportingText = "Resolvers per query (1–3)",
+                    )
+                }
+                Text(
+                    "Duplication sends each query to the selected resolver and, when above 1, the next-best " +
+                        "healthy resolver; the first valid reply wins and the sibling is released without penalty. " +
+                        "Keep duplication at 1 on metered or battery-constrained devices.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider()
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField(
+                        "Probe interval (s)",
+                        draft.smartPool.probeIntervalSec,
+                        {
+                            draft = draft.copy(
+                                smartPool = draft.smartPool.copy(probeIntervalSec = it.coerceIn(5, 300)),
+                            )
+                        },
+                        Modifier.weight(1f),
+                    )
+                    NumberField(
+                        "Recovery cooldown (s)",
+                        draft.smartPool.recoveryCooldownSec,
+                        {
+                            draft = draft.copy(
+                                smartPool = draft.smartPool.copy(recoveryCooldownSec = it.coerceIn(5, 600)),
+                            )
+                        },
+                        Modifier.weight(1f),
+                    )
+                }
+                NumberField(
+                    "Recovery successes",
+                    draft.smartPool.recoverySuccesses,
+                    {
+                        draft = draft.copy(
+                            smartPool = draft.smartPool.copy(recoverySuccesses = it.coerceIn(1,10)),
+                        )
+                    },
+                    supportingText = "Consecutive successful probes or queries before a backed-off resolver returns (1–10)",
+                )
+                Text(
+                    "Resolvers that return REFUSED/SERVFAIL, time out repeatedly or fail probes are moved into " +
+                        "exponential backoff and excluded from query selection. Background probes keep checking them " +
+                        "and restore their learned capacity after the recovery threshold. All resolver sockets stay " +
+                        "protected by the VPN service.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }

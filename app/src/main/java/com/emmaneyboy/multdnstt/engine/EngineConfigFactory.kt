@@ -4,7 +4,10 @@ import com.emmaneyboy.multdnstt.data.model.AppState
 import com.emmaneyboy.multdnstt.data.model.CloneSpec
 import com.emmaneyboy.multdnstt.data.model.Profile
 import com.emmaneyboy.multdnstt.data.model.ResolverEntry
+import com.emmaneyboy.multdnstt.data.model.SmartPoolMode
+import com.emmaneyboy.multdnstt.data.model.SmartPoolStrategy
 import com.emmaneyboy.multdnstt.data.model.SshCipher
+import com.emmaneyboy.multdnstt.data.model.isSupportedResolver
 import kotlinx.serialization.json.Json
 import com.emmaneyboy.multdnstt.vpn.MultDnsttVpnService
 
@@ -132,6 +135,26 @@ object EngineConfigFactory {
             quickProbeOnConnect = s.quickResolverProbe,
             dnsPollIntervalMs = s.dnsPollIntervalMs.coerceIn(100, 5000),
             dnsMaxPollIntervalMs = s.dnsMaxPollIntervalMs.coerceIn(1000, 60000),
+            smartPool = EngineSmartPool(
+                enabled = s.smartPool.enabled,
+                mode = SmartPoolMode.fromWire(s.smartPool.mode).wire,
+                strategy = SmartPoolStrategy.fromWire(s.smartPool.strategy).wire,
+                maxConcurrent = s.smartPool.maxConcurrent.coerceIn(1, 32),
+                queryDuplication = s.smartPool.queryDuplication.coerceIn(1, 3),
+                probeIntervalSec = s.smartPool.probeIntervalSec.coerceIn(5, 300),
+                recoveryCooldownSec = s.smartPool.recoveryCooldownSec.coerceIn(5, 600),
+                recoverySuccesses = s.smartPool.recoverySuccesses.coerceIn(1, 10),
+            ),
+            resolvers = state.resolvers
+                .filter { it.enabled && it.isSupportedResolver() }
+                .map { res ->
+                    EngineResolver(
+                        id = res.id,
+                        name = res.name.ifBlank { res.address },
+                        address = res.address,
+                        type = res.type,
+                    )
+                },
             clones = resolved.map { r ->
                 EngineClone(
                     id = r.spec.id,

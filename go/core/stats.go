@@ -51,6 +51,44 @@ type ResolverSnapshot struct {
 	PreferredClones     int     `json:"preferredClones"`
 	LastError           string  `json:"lastError"`
 	LastProbeMs         int64   `json:"lastProbeMs"`
+
+	// Smart Resolver Pool telemetry.
+	Global         bool    `json:"global"`
+	PoolState      string  `json:"poolState"`
+	PoolScore      float64 `json:"poolScore"`
+	CapacityQPS    float64 `json:"capacityQps"`
+	RecentQPS      float64 `json:"recentQps"`
+	PoolQueries    int64   `json:"poolQueries"`
+	PoolSuccesses  int64   `json:"poolSuccesses"`
+	PoolFailures   int64   `json:"poolFailures"`
+	RateLimited    int64   `json:"rateLimited"`
+	PoolTimeouts   int64   `json:"poolTimeouts"`
+	BackoffUntilMs int64   `json:"backoffUntilMs"`
+	CooldownReason string  `json:"cooldownReason"`
+}
+
+// SmartPoolSnapshot summarizes the live smart resolver pool for dashboards and
+// diagnostics. Backend is one of disabled, idle, balancing or backing_off.
+type SmartPoolSnapshot struct {
+	Enabled             bool   `json:"enabled"`
+	Mode                string `json:"mode"`
+	Strategy            string `json:"strategy"`
+	Backend             string `json:"backend"`
+	MaxConcurrent       int    `json:"maxConcurrent"`
+	QueryDuplication    int    `json:"queryDuplication"`
+	ProbeIntervalSec    int    `json:"probeIntervalSec"`
+	RecoveryCooldownSec int    `json:"recoveryCooldownSec"`
+	Total               int    `json:"total"`
+	Active              int    `json:"active"`
+	Healthy             int    `json:"healthy"`
+	Degraded            int    `json:"degraded"`
+	Backoff             int    `json:"backoff"`
+	Queries             int64  `json:"queries"`
+	Duplicated          int64  `json:"duplicated"`
+	RateLimited         int64  `json:"rateLimited"`
+	Timeouts            int64  `json:"timeouts"`
+	LastDecision        string `json:"lastDecision"`
+	LastDecisionMs      int64  `json:"lastDecisionMs"`
 }
 
 // UdpGwSnapshot is the sticky UDP gateway status.
@@ -115,4 +153,5 @@ type Snapshot struct {
 	Resolvers    []ResolverSnapshot `json:"resolvers"`
 	Clones       []CloneSnapshot    `json:"clones"`
 	Balancer     BalancerSnapshot   `json:"balancer"`
+	SmartPool    SmartPoolSnapshot  `json:"smartPool"`
 }

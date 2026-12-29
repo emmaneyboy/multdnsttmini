@@ -1,0 +1,1031 @@
+package core
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	dnsttclient "github.com/emmaneyboy/multdnstt/core/dnsttclient"
+)
+
+// Capacity learning and scoring constants for the smart resolver pool.
+const (
+	smartInitialCapacityQPS = 10.0
+	smartMinCapacityQPS     = 0.5
+	smartMaxCapacityQPS     = 500.0
+	smartCapacityBurstSec   = 2.0
+	smartPressureHalfLife   = 15 * time.Second
+	smartOutcomeAlpha       = 0.15
+	smartRTTAlpha           = 0.2
+	smartMaxBackoff         = 120 * time.Second
+	smartPreferredBias      = 1.5
+)
+
+type smartResolverState struct {
+	initialized bool
+
+	// Learned capacity and recent dispatch rate.
+	capacityQPS     float64
+	peakCapacityQPS float64
+	recentQPS       float64
+	tokens          float64
+	lastRefill      time.Time
+	bucketSecond    int64
+	bucketCount     int
+	lastCapAdjust   time.Time
+
+	// Quality estimators.
+	ewmaSuccess     float64
+	ewmaRTTMs       float64
+	hasRTT          bool
+	timeoutsRecent  float64
+	rateLimitRecent float64
+	lastDecay       time.Time
+
+	// Totals and liveness.
+	queries           int64
+	smartSuccess      int64
+	smartFailures     int64
+	rateLimitTotal    int64
+	timeoutTotal      int64
+	probeFailures     int
+	inflight          int
+	lastSelected      time.Time
+	lastRateLimit     time.Time
+	backoffUntil      time.Time
+	backoffStep       int
+	recoverySuccesses int
+	cooldownReason    string
+	lastLog           time.Time
+
+	// Smooth weighted round-robin credit.
+	credit float64
+}
+
+type smartPlanRequest struct {
+	CloneID  string
+	Assigned []ResolverConfig
+}
+
+// smartQueryPolicy adapts one tunnel (and its clone scope) to the shared smart
+// resolver pool. It is created when a smart-pool session is dialled.
+type smartQueryPolicy struct {
+	engine   *Engine
+	cloneID  string
+	assigned []ResolverConfig
+}
+
+func (q *smartQueryPolicy) PlanQuery(query []byte, attempt int) []dnsttclient.ResolverTarget {
+	if q == nil || q.engine == nil || q.engine.resolvers == nil {
+		return nil
+	}
+	picked := q.engine.resolvers.smartPlan(smartPlanRequest{CloneID: q.cloneID, Assigned: q.assigned})
+	if len(picked) == 0 {
+		return nil
+	}
+	out := make([]dnsttclient.ResolverTarget, 0, len(picked))
+	for _, r := range picked {
+		out = append(out, dnsttclient.ResolverTarget{Key: resolverKey(r), Type: r.Type, Address: r.Address})
+	}
+	return out
+}
+
+func (q *smartQueryPolicy) ReportQuery(target dnsttclient.ResolverTarget, rtt time.Duration, outcome dnsttclient.QueryOutcome) {
+	if q == nil || q.engine == nil || q.engine.resolvers == nil {
+		return
+	}
+	q.engine.resolvers.smartReport(target.Key, rtt, outcome)
+}
+
+func (p *resolverPool) smartEnabledLocked() bool {
+	return p.smartCfg.Enabled
+}
+
+func (p *resolverPool) recoverySuccessesLocked() int {
+	n := p.smartCfg.RecoverySuccesses
+	if n <= 0 {
+		n = 2
+	}
+	return n
+}
+
+func (p *resolverPool) recoveryCooldownLocked() time.Duration {
+	sec := p.smartCfg.RecoveryCooldownSec
+	if sec <= 0 {
+		sec = 15
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func (p *resolverPool) probeIntervalLocked() time.Duration {
+	sec := p.smartCfg.ProbeIntervalSec
+	if sec <= 0 {
+		sec = 20
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func (p *resolverPool) ensureSmartLocked(st *resolverStats, now time.Time) {
+	if st == nil {
+		return
+	}
+	sm := &st.smart
+	if sm.initialized {
+		return
+	}
+	sm.initialized = true
+	sm.capacityQPS = smartInitialCapacityQPS
+	sm.peakCapacityQPS = smartInitialCapacityQPS
+	sm.ewmaSuccess = 1.0
+	sm.tokens = smartInitialCapacityQPS * smartCapacityBurstSec
+	sm.lastRefill = now
+	sm.lastDecay = now
+	sm.bucketSecond = now.Unix()
+}
+
+func (p *resolverPool) decaySmartLocked(st *resolverStats, now time.Time) {
+	sm := &st.smart
+	if sm.lastDecay.IsZero() {
+		sm.lastDecay = now
+		return
+	}
+	if dt := now.Sub(sm.lastDecay); dt > 0 {
+		factor := decayFactor(dt, smartPressureHalfLife)
+		sm.timeoutsRecent *= factor
+		sm.rateLimitRecent *= factor
+		if sm.timeoutsRecent < 0.001 {
+			sm.timeoutsRecent = 0
+		}
+		if sm.rateLimitRecent < 0.001 {
+			sm.rateLimitRecent = 0
+		}
+		sm.lastDecay = now
+	}
+}
+
+// smartTickLocked refreshes refill tokens, rotates the recent-rate bucket and
+// applies additive-increase capacity learning at most once per second.
+func (p *resolverPool) smartTickLocked(st *resolverStats, now time.Time) {
+	p.ensureSmartLocked(st, now)
+	sm := &st.smart
+	p.decaySmartLocked(st, now)
+
+	if !sm.lastRefill.IsZero() {
+		dt := now.Sub(sm.lastRefill).Seconds()
+		if dt > 0 {
+			sm.tokens += sm.capacityQPS * dt
+			burst := math.Max(4, sm.capacityQPS*smartCapacityBurstSec)
+			if sm.tokens > burst {
+				sm.tokens = burst
+			}
+		}
+	}
+	sm.lastRefill = now
+
+	sec := now.Unix()
+	if sm.bucketSecond == 0 {
+		sm.bucketSecond = sec
+		sm.bucketCount = 0
+	}
+	if sec > sm.bucketSecond {
+		elapsed := float64(sec - sm.bucketSecond)
+		if elapsed > 5 {
+			elapsed = 5
+		}
+		observed := float64(sm.bucketCount) / elapsed
+		if sm.bucketCount > 0 || sm.recentQPS > 0 {
+			sm.recentQPS = sm.recentQPS*0.5 + observed*0.5
+			if sm.recentQPS < 0.01 {
+				sm.recentQPS = 0
+			}
+		}
+		sm.bucketCount = 0
+		sm.bucketSecond = sec
+	}
+
+	if !sm.lastCapAdjust.IsZero() && now.Sub(sm.lastCapAdjust) < time.Second {
+		return
+	}
+	sm.lastCapAdjust = now
+	inBackoff := !sm.backoffUntil.IsZero() && now.Before(sm.backoffUntil)
+	if inBackoff || sm.rateLimitRecent >= 0.2 || sm.timeoutsRecent >= 0.5 {
+		return
+	}
+	if sm.ewmaSuccess < 0.9 {
+		return
+	}
+	if sm.recentQPS > sm.capacityQPS*0.8 && sm.recentQPS > 0 {
+		// Additive increase: probe a little above the observed sustainable rate.
+		sm.capacityQPS = math.Min(smartMaxCapacityQPS, sm.capacityQPS*1.12+0.25)
+		if sm.capacityQPS > sm.peakCapacityQPS {
+			sm.peakCapacityQPS = sm.capacityQPS
+		}
+	} else if sm.capacityQPS < smartInitialCapacityQPS && sm.ewmaSuccess >= 0.97 && sm.smartSuccess >= 3 {
+		sm.capacityQPS = math.Min(smartInitialCapacityQPS, sm.capacityQPS+0.5)
+	}
+}
+
+func (p *resolverPool) smartStateLocked(st *resolverStats, now time.Time) string {
+	if st == nil {
+		return "unknown"
+	}
+	sm := &st.smart
+	if !sm.initialized {
+		return "unknown"
+	}
+	if !sm.backoffUntil.IsZero() && now.Before(sm.backoffUntil) {
+		return "backoff"
+	}
+	if sm.backoffStep > 0 || sm.recoverySuccesses > 0 || sm.cooldownReason != "" {
+		return "recovering"
+	}
+	if sm.queries == 0 && sm.probeFailures == 0 && !sm.hasRTT && st.successes+st.failures == 0 && st.probes == 0 {
+		return "unknown"
+	}
+	if sm.ewmaSuccess < 0.78 || sm.timeoutsRecent >= 0.75 || sm.rateLimitRecent >= 0.4 ||
+		st.consecutiveFailures >= 2 || st.softFailures >= 2 {
+		return "degraded"
+	}
+	return "healthy"
+}
+
+func (p *resolverPool) smartScoreLocked(st *resolverStats, now time.Time) float64 {
+	sm := &st.smart
+	score := 100.0
+	if !sm.initialized {
+		return 70.0
+	}
+	score -= (1 - clampFloat(sm.ewmaSuccess, 0, 1)) * 45
+	if sm.timeoutsRecent > 0 {
+		score -= math.Min(sm.timeoutsRecent, 3) * 8
+	}
+	if sm.rateLimitRecent > 0 {
+		score -= math.Min(sm.rateLimitRecent, 2) * 12
+	}
+	rtt := sm.ewmaRTTMs
+	if !sm.hasRTT {
+		rtt = 150
+	}
+	if rtt > 50 {
+		score -= math.Min((rtt-50)/20, 20)
+	}
+	if sm.capacityQPS > 0 && sm.recentQPS > sm.capacityQPS*0.9 {
+		util := (sm.recentQPS + float64(sm.inflight)) / sm.capacityQPS
+		if util > 0.9 {
+			score -= math.Min((util-0.9)*20, 10)
+		}
+	}
+	if !sm.backoffUntil.IsZero() && now.Before(sm.backoffUntil) {
+		score -= 60
+	} else if sm.backoffStep > 0 || sm.recoverySuccesses > 0 {
+		score -= 15
+	}
+	return clampFloat(score, 0, 100)
+}
+
+func clampFloat(v, min, max float64) float64 {
+	if v < min {
+		return min
+	}
+	if v > max {
+		return max
+	}
+	return v
+}
+
+func (p *resolverPool) smartHealthFactorLocked(st *resolverStats, now time.Time) float64 {
+	stateFactor := 1.0
+	switch p.smartStateLocked(st, now) {
+	case "healthy":
+		stateFactor = 1.0
+	case "recovering":
+		stateFactor = 0.55
+	case "degraded":
+		stateFactor = 0.35
+	case "unknown":
+		stateFactor = 0.7
+	default:
+		stateFactor = 0.1
+	}
+	success := clampFloat(st.smart.ewmaSuccess, 0.1, 1)
+	return stateFactor * success * success
+}
+
+func (p *resolverPool) smartLatencyFactorLocked(st *resolverStats) float64 {
+	rtt := st.smart.ewmaRTTMs
+	if !st.smart.hasRTT {
+		rtt = 150
+	}
+	return clampFloat(120.0/(rtt+40.0), 0.35, 1.25)
+}
+
+func (p *resolverPool) smartEnterBackoffLocked(st *resolverStats, now time.Time, reason string, base time.Duration) {
+	sm := &st.smart
+	if base <= 0 {
+		base = 15 * time.Second
+	}
+	sm.backoffStep++
+	step := sm.backoffStep
+	if step > 5 {
+		step = 5
+	}
+	d := base * time.Duration(1<<uint(step-1))
+	if d > smartMaxBackoff {
+		d = smartMaxBackoff
+	}
+	sm.backoffUntil = now.Add(d)
+	sm.recoverySuccesses = 0
+	sm.cooldownReason = reason
+	sm.tokens = math.Min(sm.tokens, 0)
+	if p.eng != nil && p.eng.logs != nil && now.Sub(sm.lastLog) >= 2*time.Second {
+		sm.lastLog = now
+		p.eng.logs.warnf("smart-pool", "resolver %s backing off for %s (%s) capacity=%.1fqps", st.cfg.Name, d.Round(time.Second), reason, sm.capacityQPS)
+	}
+}
+
+func (p *resolverPool) smartRecoverLocked(st *resolverStats, now time.Time) {
+	sm := &st.smart
+	restored := math.Min(sm.peakCapacityQPS, math.Max(smartInitialCapacityQPS*0.5, sm.capacityQPS*1.5))
+	sm.capacityQPS = math.Max(sm.capacityQPS, restored)
+	sm.backoffUntil = time.Time{}
+	sm.backoffStep = 0
+	sm.recoverySuccesses = 0
+	sm.cooldownReason = ""
+	sm.probeFailures = 0
+	sm.tokens = math.Max(sm.tokens, math.Min(4, sm.capacityQPS))
+	sm.rateLimitRecent *= 0.25
+	sm.timeoutsRecent *= 0.5
+	if p.eng != nil && p.eng.logs != nil {
+		p.eng.logs.infof("smart-pool", "resolver %s recovered; capacity restored to %.1f qps", st.cfg.Name, sm.capacityQPS)
+	}
+}
+
+func (p *resolverPool) smartApplyOutcomeLocked(st *resolverStats, now time.Time, rtt time.Duration, outcome dnsttclient.QueryOutcome) {
+	p.smartTickLocked(st, now)
+	sm := &st.smart
+	if outcome == dnsttclient.QueryShadowed {
+		if sm.inflight > 0 {
+			sm.inflight--
+		}
+		return
+	}
+	if outcome == dnsttclient.QueryRateLimitSignal {
+		if sm.rateLimitRecent < 1 {
+			sm.rateLimitRecent = 1
+		}
+		sm.rateLimitRecent = math.Min(4, sm.rateLimitRecent+0.5)
+		sm.rateLimitTotal++
+		sm.lastRateLimit = now
+		p.smartRateLimited++
+		if sm.backoffUntil.IsZero() || now.After(sm.backoffUntil) {
+			p.smartEnterBackoffLocked(st, now, "rate_limited", p.recoveryCooldownLocked())
+		}
+		return
+	}
+	if sm.inflight > 0 {
+		sm.inflight--
+	}
+	switch outcome {
+	case dnsttclient.QuerySuccess:
+		sm.smartSuccess++
+		if rtt > 0 {
+			ms := clampFloat(float64(rtt.Microseconds())/1000.0, 1, 60000)
+			if !sm.hasRTT {
+				sm.ewmaRTTMs = ms
+				sm.hasRTT = true
+			} else {
+				sm.ewmaRTTMs = sm.ewmaRTTMs*(1-smartRTTAlpha) + ms*smartRTTAlpha
+			}
+		}
+		sm.ewmaSuccess = sm.ewmaSuccess*(1-smartOutcomeAlpha) + smartOutcomeAlpha
+		sm.timeoutsRecent *= 0.85
+		sm.probeFailures = 0
+		if sm.backoffStep > 0 || !sm.backoffUntil.IsZero() || sm.cooldownReason != "" {
+			// The base cooldown must elapse before successes count toward
+			// full recovery; replies during an active backoff window still
+			// refresh RTT/success estimates but do not restore the share.
+			if !now.Before(sm.backoffUntil) {
+				sm.recoverySuccesses++
+				if sm.recoverySuccesses >= p.recoverySuccessesLocked() {
+					p.smartRecoverLocked(st, now)
+				}
+			}
+		}
+	case dnsttclient.QueryRateLimited:
+		sm.smartFailures++
+		sm.rateLimitTotal++
+		sm.rateLimitRecent += 1
+		sm.lastRateLimit = now
+		sm.ewmaSuccess *= 0.8
+		sm.capacityQPS = math.Max(smartMinCapacityQPS, sm.capacityQPS*0.5)
+		sm.tokens = math.Min(sm.tokens, 0) - 1
+		p.smartRateLimited++
+		p.smartEnterBackoffLocked(st, now, "rate_limited", p.recoveryCooldownLocked())
+	case dnsttclient.QueryTimeout:
+		sm.smartFailures++
+		sm.timeoutTotal++
+		sm.timeoutsRecent += 1
+		sm.ewmaSuccess *= 0.9
+		sm.capacityQPS = math.Max(smartMinCapacityQPS, sm.capacityQPS*0.9)
+		sm.tokens = math.Min(sm.tokens, 0) - 0.5
+		p.smartTimeouts++
+		if sm.timeoutsRecent >= 3 && sm.ewmaSuccess < 0.6 {
+			base := p.recoveryCooldownLocked() / 2
+			if base < 2*time.Second {
+				base = 2 * time.Second
+			}
+			p.smartEnterBackoffLocked(st, now, "silent_drops", base)
+		}
+	case dnsttclient.QueryError:
+		sm.smartFailures++
+		sm.timeoutsRecent += 0.5
+		sm.ewmaSuccess *= 0.9
+		sm.tokens = math.Min(sm.tokens, 0) - 1
+		if sm.smartFailures >= 3 && sm.ewmaSuccess < 0.5 {
+			base := p.recoveryCooldownLocked() / 2
+			if base < 2*time.Second {
+				base = 2 * time.Second
+			}
+			p.smartEnterBackoffLocked(st, now, "write_error", base)
+		}
+	}
+}
+
+func (p *resolverPool) smartReport(key string, rtt time.Duration, outcome dnsttclient.QueryOutcome) {
+	if p == nil || strings.TrimSpace(key) == "" {
+		return
+	}
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.smartCfg.Enabled {
+		return
+	}
+	st := p.stats[key]
+	if st == nil {
+		return
+	}
+	p.smartApplyOutcomeLocked(st, now, rtt, outcome)
+}
+
+func (p *resolverPool) smartApplyProbe(key string, ok bool, rtt time.Duration) {
+	if p == nil || strings.TrimSpace(key) == "" {
+		return
+	}
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.smartCfg.Enabled {
+		return
+	}
+	st := p.stats[key]
+	if st == nil {
+		return
+	}
+	p.smartTickLocked(st, now)
+	sm := &st.smart
+	if ok {
+		sm.probeFailures = 0
+		if rtt > 0 {
+			ms := clampFloat(float64(rtt.Microseconds())/1000.0, 1, 60000)
+			if !sm.hasRTT {
+				sm.ewmaRTTMs = ms
+				sm.hasRTT = true
+			} else {
+				sm.ewmaRTTMs = sm.ewmaRTTMs*0.8 + ms*0.2
+			}
+		}
+		sm.ewmaSuccess = sm.ewmaSuccess*0.85 + 0.15
+		if sm.backoffStep > 0 || !sm.backoffUntil.IsZero() || sm.cooldownReason != "" {
+			if !now.Before(sm.backoffUntil) {
+				sm.recoverySuccesses++
+				if sm.recoverySuccesses >= p.recoverySuccessesLocked() {
+					p.smartRecoverLocked(st, now)
+				}
+			}
+		}
+		return
+	}
+	sm.probeFailures++
+	sm.ewmaSuccess *= 0.9
+	sm.timeoutsRecent += 0.25
+	if !sm.backoffUntil.IsZero() && now.Before(sm.backoffUntil) {
+		return
+	}
+	if sm.probeFailures >= 2 {
+		base := p.recoveryCooldownLocked() / 2
+		if base < 2*time.Second {
+			base = 2 * time.Second
+		}
+		p.smartEnterBackoffLocked(st, now, "probe_failed", base)
+	}
+}
+
+// smartTransportFor builds the multi-resolver transport inputs for a clone.
+// It returns nil values when the smart pool is disabled so the caller falls
+// back to the original single protected UDP socket path.
+func (p *resolverPool) smartTransportFor(c *clone) ([]dnsttclient.ResolverTarget, dnsttclient.QueryPolicy) {
+	if p == nil || c == nil {
+		return nil, nil
+	}
+	p.mu.Lock()
+	enabled := p.smartCfg.Enabled
+	p.mu.Unlock()
+	if !enabled {
+		return nil, nil
+	}
+	candidates := p.smartCandidatesFor(c)
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	targets := make([]dnsttclient.ResolverTarget, 0, len(candidates))
+	for _, r := range candidates {
+		targets = append(targets, dnsttclient.ResolverTarget{
+			Key:     resolverKey(r),
+			Type:    r.Type,
+			Address: r.Address,
+		})
+	}
+	policy := &smartQueryPolicy{
+		engine:   p.eng,
+		cloneID:  c.cfg.ID,
+		assigned: append([]ResolverConfig(nil), c.cfg.Resolvers...),
+	}
+	return targets, policy
+}
+
+// smartCandidatesFor returns every resolver a tunnel in the current mode may
+// use, so its pool transport can pre-open protected sockets for them.
+func (p *resolverPool) smartCandidatesFor(c *clone) []ResolverConfig {
+	if p == nil || c == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.smartCfg.Mode == SmartModeShared {
+		out := p.globalResolversLocked()
+		if len(out) > 0 {
+			return out
+		}
+		return p.allResolverConfigsLocked()
+	}
+	return append([]ResolverConfig(nil), c.cfg.Resolvers...)
+}
+
+func (p *resolverPool) globalResolversLocked() []ResolverConfig {
+	out := make([]ResolverConfig, 0, len(p.order))
+	for _, key := range p.order {
+		st := p.stats[key]
+		if st != nil && st.global {
+			out = append(out, st.cfg)
+		}
+	}
+	return out
+}
+
+func (p *resolverPool) allResolverConfigsLocked() []ResolverConfig {
+	out := make([]ResolverConfig, 0, len(p.order))
+	for _, key := range p.order {
+		if st := p.stats[key]; st != nil {
+			out = append(out, st.cfg)
+		}
+	}
+	return out
+}
+
+func (p *resolverPool) smartCandidateStatsLocked(req smartPlanRequest) []*resolverStats {
+	if p.smartCfg.Mode == SmartModeShared {
+		out := make([]*resolverStats, 0, len(p.order))
+		for _, key := range p.order {
+			if st := p.stats[key]; st != nil && st.global {
+				out = append(out, st)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+		for _, key := range p.order {
+			if st := p.stats[key]; st != nil {
+				out = append(out, st)
+			}
+		}
+		return out
+	}
+	seen := make(map[string]bool, len(req.Assigned))
+	out := make([]*resolverStats, 0, len(req.Assigned))
+	for _, r := range req.Assigned {
+		key := resolverKey(r)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if st := p.stats[key]; st != nil {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+func (p *resolverPool) smartRankCandidatesLocked(cands []*resolverStats, preferredKey string, maxConcurrent int, now time.Time) []*resolverStats {
+	if maxConcurrent <= 0 {
+		maxConcurrent = 8
+	}
+	if len(cands) <= maxConcurrent {
+		return cands
+	}
+	ranked := append([]*resolverStats(nil), cands...)
+	sort.SliceStable(ranked, func(i, j int) bool {
+		si := p.smartStateLocked(ranked[i], now)
+		sj := p.smartStateLocked(ranked[j], now)
+		pi := smartStateRank(si)
+		pj := smartStateRank(sj)
+		if pi != pj {
+			return pi > pj
+		}
+		ri := ranked[i].smart.ewmaRTTMs
+		if !ranked[i].smart.hasRTT {
+			ri = 150
+		}
+		rj := ranked[j].smart.ewmaRTTMs
+		if !ranked[j].smart.hasRTT {
+			rj = 150
+		}
+		return ri < rj
+	})
+	// Always keep the per-clone preferred resolver in the active subset.
+	preferredStock := false
+	for _, st := range ranked[:maxConcurrent] {
+		if resolverKey(st.cfg) == preferredKey {
+			preferredStock = true
+			break
+		}
+	}
+	if preferredKey != "" && !preferredStock {
+		for i := maxConcurrent; i < len(ranked); i++ {
+			if resolverKey(ranked[i].cfg) == preferredKey {
+				ranked[maxConcurrent-1], ranked[i] = ranked[i], ranked[maxConcurrent-1]
+				break
+			}
+		}
+	}
+	return ranked[:maxConcurrent]
+}
+
+func smartStateRank(state string) int {
+	switch state {
+	case "healthy":
+		return 4
+	case "recovering":
+		return 3
+	case "unknown":
+		return 2
+	case "degraded":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func (p *resolverPool) smartEligibleLocked(cands []*resolverStats, now time.Time) []*resolverStats {
+	out := make([]*resolverStats, 0, len(cands))
+	for _, st := range cands {
+		if p.smartStateLocked(st, now) != "backoff" {
+			out = append(out, st)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	// Everything is cooling down: still serve from the least-bad resolver
+	// rather than black-holing the tunnel.
+	return append([]*resolverStats(nil), cands...)
+}
+
+func (p *resolverPool) smartWeightLocked(st *resolverStats, preferredKey string, now time.Time, includeLatency bool) float64 {
+	sm := &st.smart
+	cap := sm.capacityQPS
+	if cap < smartMinCapacityQPS {
+		cap = smartMinCapacityQPS
+	}
+	w := cap * p.smartHealthFactorLocked(st, now)
+	if includeLatency {
+		w *= p.smartLatencyFactorLocked(st)
+	}
+	if preferredKey != "" && resolverKey(st.cfg) == preferredKey {
+		w *= smartPreferredBias
+	}
+	if w < 0.001 {
+		w = 0.001
+	}
+	return w
+}
+
+func (p *resolverPool) smartPickFirstLocked(cands []*resolverStats, strategy, preferredKey string, now time.Time) *resolverStats {
+	if len(cands) == 0 {
+		return nil
+	}
+	switch strategy {
+	case SmartStrategyRoundRobin:
+		total := float64(len(cands))
+		var best *resolverStats
+		bestCredit := math.Inf(-1)
+		for _, st := range cands {
+			st.smart.credit += 1.0
+			if st.smart.credit > bestCredit {
+				bestCredit = st.smart.credit
+				best = st
+			}
+		}
+		if best != nil {
+			best.smart.credit -= total
+		}
+		return best
+	case SmartStrategyLowestLatency:
+		var best *resolverStats
+		bestScore := math.Inf(1)
+		for _, st := range cands {
+			sm := &st.smart
+			rtt := sm.ewmaRTTMs
+			if !sm.hasRTT {
+				rtt = 250
+			}
+			score := rtt + float64(sm.inflight)*25 + sm.timeoutsRecent*80 + sm.rateLimitRecent*150
+			switch p.smartStateLocked(st, now) {
+			case "degraded":
+				score += 150
+			case "recovering":
+				score += 80
+			case "backoff":
+				score += 5000
+			}
+			if preferredKey != "" && resolverKey(st.cfg) == preferredKey {
+				score *= 0.9
+			}
+			if score < bestScore {
+				bestScore = score
+				best = st
+			}
+		}
+		return best
+	case SmartStrategyWeighted:
+		total := 0.0
+		var best *resolverStats
+		bestCredit := math.Inf(-1)
+		for _, st := range cands {
+			w := p.smartWeightLocked(st, preferredKey, now, false)
+			st.smart.credit += w
+			total += w
+			if st.smart.credit > bestCredit {
+				bestCredit = st.smart.credit
+				best = st
+			}
+		}
+		if best != nil {
+			best.smart.credit -= total
+		}
+		return best
+	default: // auto: capacity-aware with soft quota enforcement
+		withQuota := make([]*resolverStats, 0, len(cands))
+		for _, st := range cands {
+			if st.smart.tokens >= 0 {
+				withQuota = append(withQuota, st)
+			}
+		}
+		poolSet := withQuota
+		if len(poolSet) == 0 {
+			// Everyone is over their learned soft capacity: pick the resolver
+			// that is least overdrawn relative to its capacity.
+			var best *resolverStats
+			bestScore := math.Inf(-1)
+			for _, st := range cands {
+				cap := math.Max(st.smart.capacityQPS, smartMinCapacityQPS)
+				score := st.smart.tokens/cap - float64(st.smart.inflight)*0.1
+				if p.smartStateLocked(st, now) == "healthy" {
+					score += 0.05
+				}
+				if score > bestScore {
+					bestScore = score
+					best = st
+				}
+			}
+			return best
+		}
+		total := 0.0
+		var best *resolverStats
+		bestCredit := math.Inf(-1)
+		for _, st := range poolSet {
+			w := p.smartWeightLocked(st, preferredKey, now, true)
+			st.smart.credit += w
+			total += w
+			if st.smart.credit > bestCredit {
+				bestCredit = st.smart.credit
+				best = st
+			}
+		}
+		if best != nil {
+			best.smart.credit -= total
+		}
+		return best
+	}
+}
+
+// smartNextDistinctLocked picks the highest-scoring candidate that is not
+// already selected for this query. Duplicate targets use score rather than the
+// primary strategy so the copy goes to a genuinely healthy backup resolver.
+func (p *resolverPool) smartNextDistinctLocked(cands []*resolverStats, chosen []*resolverStats, now time.Time) *resolverStats {
+	if len(cands) <= len(chosen) {
+		return nil
+	}
+	isChosen := make(map[*resolverStats]bool, len(chosen))
+	for _, st := range chosen {
+		isChosen[st] = true
+	}
+	rest := make([]*resolverStats, 0, len(cands)-len(chosen))
+	preferred := make([]*resolverStats, 0, len(cands)-len(chosen))
+	for _, st := range cands {
+		if isChosen[st] {
+			continue
+		}
+		rest = append(rest, st)
+		switch p.smartStateLocked(st, now) {
+		case "healthy", "recovering", "unknown":
+			preferred = append(preferred, st)
+		}
+	}
+	if len(preferred) > 0 {
+		rest = preferred
+	}
+	sort.SliceStable(rest, func(i, j int) bool {
+		si := p.smartScoreLocked(rest[i], now)
+		sj := p.smartScoreLocked(rest[j], now)
+		if si != sj {
+			return si > sj
+		}
+		ri := rest[i].smart.ewmaRTTMs
+		if !rest[i].smart.hasRTT {
+			ri = 150
+		}
+		rj := rest[j].smart.ewmaRTTMs
+		if !rest[j].smart.hasRTT {
+			rj = 150
+		}
+		return ri < rj
+	})
+	return rest[0]
+}
+
+// smartPlan chooses the resolver(s) for one outgoing DNS query and reserves
+// soft capacity for the selected targets.
+func (p *resolverPool) smartPlan(req smartPlanRequest) []ResolverConfig {
+	if p == nil {
+		return nil
+	}
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.smartCfg.Enabled {
+		return nil
+	}
+	cands := p.smartCandidateStatsLocked(req)
+	if len(cands) == 0 {
+		return nil
+	}
+	for _, st := range cands {
+		p.smartTickLocked(st, now)
+	}
+	preferredKey := ""
+	if p.smartCfg.Mode == SmartModePerClone && len(req.Assigned) > 0 {
+		preferredKey = resolverKey(req.Assigned[0])
+	}
+	cands = p.smartRankCandidatesLocked(cands, preferredKey, p.smartCfg.MaxConcurrent, now)
+	cands = p.smartEligibleLocked(cands, now)
+	if len(cands) == 0 {
+		return nil
+	}
+	strategy := p.smartCfg.Strategy
+	if strategy == "" {
+		strategy = SmartStrategyAuto
+	}
+
+	chosen := make([]*resolverStats, 0, 3)
+	primary := p.smartPickFirstLocked(cands, strategy, preferredKey, now)
+	if primary == nil {
+		return nil
+	}
+	chosen = append(chosen, primary)
+	dup := p.smartCfg.QueryDuplication
+	if dup < 1 {
+		dup = 1
+	}
+	if dup > 3 {
+		dup = 3
+	}
+	for len(chosen) < dup {
+		next := p.smartNextDistinctLocked(cands, chosen, now)
+		if next == nil {
+			break
+		}
+		chosen = append(chosen, next)
+	}
+
+	out := make([]ResolverConfig, 0, len(chosen))
+	for _, st := range chosen {
+		sm := &st.smart
+		sm.inflight++
+		sm.queries++
+		sm.tokens -= 1
+		sm.bucketCount++
+		sm.lastSelected = now
+		p.smartQueries++
+		out = append(out, st.cfg)
+	}
+	if len(chosen) > 1 {
+		p.smartDuplicated++
+	}
+	// Formatting the decision string is only needed for telemetry and logs;
+	// throttle it so the per-query hot path does not allocate on every query.
+	if p.smartLastDecision == "" || now.Sub(p.smartLastDecisionAt) >= time.Second {
+		names := make([]string, 0, len(chosen))
+		for _, st := range chosen {
+			names = append(names, st.cfg.Name)
+		}
+		p.smartLastDecision = fmt.Sprintf("%s picked %s", strategy, strings.Join(names, " + "))
+		p.smartLastDecisionAt = now
+		if p.eng != nil && p.eng.logs != nil && now.Sub(p.smartLastLog) >= 5*time.Second {
+			p.smartLastLog = now
+			p.eng.logs.debugf("smart-pool", "mode=%s %s", p.smartCfg.Mode, p.smartLastDecision)
+		}
+	}
+	return out
+}
+
+func (p *resolverPool) smartSnapshot() SmartPoolSnapshot {
+	if p == nil {
+		return SmartPoolSnapshot{Mode: SmartModePerClone, Strategy: SmartStrategyAuto, Backend: "disabled"}
+	}
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cfg := p.smartCfg
+	snap := SmartPoolSnapshot{
+		Enabled:        cfg.Enabled,
+		Mode:           cfg.Mode,
+		Strategy:       cfg.Strategy,
+		MaxConcurrent:  cfg.MaxConcurrent,
+		QueryDuplication: cfg.QueryDuplication,
+		ProbeIntervalSec: cfg.ProbeIntervalSec,
+		RecoveryCooldownSec: cfg.RecoveryCooldownSec,
+		Total:          len(p.order),
+		Queries:        p.smartQueries,
+		Duplicated:     p.smartDuplicated,
+		RateLimited:    p.smartRateLimited,
+		Timeouts:       p.smartTimeouts,
+		LastDecision:   p.smartLastDecision,
+	}
+	if !p.smartLastDecisionAt.IsZero() {
+		snap.LastDecisionMs = p.smartLastDecisionAt.UnixMilli()
+	}
+	anyBackoff := false
+	anyActivePressure := false
+	for _, key := range p.order {
+		st := p.stats[key]
+		if st == nil {
+			continue
+		}
+		p.smartTickLocked(st, now)
+		switch p.smartStateLocked(st, now) {
+		case "healthy":
+			snap.Healthy++
+			snap.Active++
+		case "degraded":
+			snap.Degraded++
+			snap.Active++
+			anyActivePressure = true
+		case "recovering":
+			snap.Degraded++
+			snap.Active++
+			anyActivePressure = true
+		case "backoff":
+			snap.Backoff++
+			anyBackoff = true
+		case "unknown":
+			snap.Active++
+		}
+		if st.smart.rateLimitRecent >= 0.4 || st.smart.timeoutsRecent >= 0.75 {
+			anyActivePressure = true
+		}
+	}
+	switch {
+	case !cfg.Enabled:
+		snap.Backend = "disabled"
+	case anyBackoff || anyActivePressure:
+		snap.Backend = "backing_off"
+	case snap.Queries == 0:
+		snap.Backend = "idle"
+	default:
+		snap.Backend = "balancing"
+	}
+	return snap
+}

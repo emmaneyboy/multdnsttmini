@@ -59,6 +59,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.emmaneyboy.multdnstt.data.model.SmartPoolMode
+import com.emmaneyboy.multdnstt.data.model.SmartPoolStrategy
 import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.ui.MainViewModel
 import com.emmaneyboy.multdnstt.ui.components.EmptyState
@@ -368,6 +370,66 @@ fun DashboardScreen(
                             MaterialTheme.colorScheme.tertiary
                         },
                     )
+                }
+            }
+        }
+
+        if (snapshot.smartPool.enabled || state.settings.smartPool.enabled) {
+            item {
+                val pool = snapshot.smartPool
+                SectionCard(
+                    title = "Smart Resolver Pool",
+                    subtitle = if (pool.enabled) {
+                        "${SmartPoolMode.fromWire(pool.mode).label} · ${SmartPoolStrategy.fromWire(pool.strategy).label}"
+                    } else {
+                        "Enabled in settings — waiting for the engine to start"
+                    },
+                    action = {
+                        StateChip(if (pool.enabled) pool.backend.ifBlank { "idle" } else "idle")
+                    },
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatCard(
+                            "Pool size",
+                            "${pool.active}/${pool.total}",
+                            Modifier.weight(1f),
+                            secondary = "active / total resolvers",
+                        )
+                        StatCard(
+                            "Healthy",
+                            pool.healthy.toString(),
+                            Modifier.weight(1f),
+                            secondary = "${pool.degraded} degraded · ${pool.backoff} backoff",
+                        )
+                        StatCard(
+                            "Queries",
+                            formatCount(pool.queries),
+                            Modifier.weight(1f),
+                            secondary = "${formatCount(pool.duplicated)} duplicated",
+                        )
+                    }
+                    Text(
+                        "Rate-limited ${formatCount(pool.rateLimited)} · timeouts ${formatCount(pool.timeouts)} · " +
+                            "duplication ×${pool.queryDuplication} · max ${pool.maxConcurrent} concurrent",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (pool.backend == "backing_off") {
+                        Text(
+                            "A resolver is rate-limited or failing probes; its share is reduced and it is probed in the background before recovering.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
+                    if (pool.lastDecision.isNotBlank()) {
+                        Text(
+                            pool.lastDecision,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }

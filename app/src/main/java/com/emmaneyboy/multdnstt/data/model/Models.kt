@@ -80,6 +80,73 @@ fun ResolverEntry.isSupportedResolver(): Boolean =
     type.equals("udp", ignoreCase = true) &&
         !(preset && (id in retiredResolverPresetIds || address in retiredResolverPresetAddresses))
 
+/** Smart Resolver Pool policy. Safe defaults keep the feature off. */
+@Serializable
+data class SmartPoolSettings(
+    /** Distribute individual DNS queries across healthy resolvers. */
+    val enabled: Boolean = false,
+    /** per_clone | shared */
+    val mode: String = "per_clone",
+    /** auto | round_robin | lowest_latency | weighted */
+    val strategy: String = "auto",
+    /** Maximum resolvers active in the scored subset per tunnel. */
+    val maxConcurrent: Int = 8,
+    /** Number of resolvers that receive each query (1 = no duplication). */
+    val queryDuplication: Int = 1,
+    /** Background probe interval for cooling-down and fallback resolvers. */
+    val probeIntervalSec: Int = 20,
+    /** Base cooldown before an excluded resolver is eligible for recovery. */
+    val recoveryCooldownSec: Int = 15,
+    /** Consecutive successful probes/queries needed before restoring full share. */
+    val recoverySuccesses: Int = 2,
+)
+
+enum class SmartPoolMode(val wire: String, val label: String, val description: String) {
+    PER_CLONE(
+        "per_clone",
+        "Per-clone mini-pool",
+        "Each clone keeps its preferred resolver and bursts/fallbacks across its own resolver list",
+    ),
+    SHARED(
+        "shared",
+        "Shared pool",
+        "Every clone draws queries from the full enabled resolver list and shares capacity scores",
+    ),
+    ;
+
+    companion object {
+        fun fromWire(value: String): SmartPoolMode = entries.firstOrNull { it.wire == value } ?: PER_CLONE
+    }
+}
+
+enum class SmartPoolStrategy(val wire: String, val label: String, val description: String) {
+    AUTO(
+        "auto",
+        "Auto (capacity aware)",
+        "Learn each resolver's sustainable QPS and prefer healthy, low-RTT capacity with soft quota enforcement",
+    ),
+    ROUND_ROBIN(
+        "round_robin",
+        "Round robin",
+        "Spread queries evenly across healthy resolvers in the active pool",
+    ),
+    LOWEST_LATENCY(
+        "lowest_latency",
+        "Lowest latency",
+        "Prefer the lowest recent RTT while penalising in-flight load and failures",
+    ),
+    WEIGHTED(
+        "weighted",
+        "Weighted",
+        "Weight each resolver by learned capacity and health without the auto quota",
+    ),
+    ;
+
+    companion object {
+        fun fromWire(value: String): SmartPoolStrategy = entries.firstOrNull { it.wire == value } ?: AUTO
+    }
+}
+
 @Serializable
 data class ShareSettings(
     val enabled: Boolean = false,
@@ -170,6 +237,8 @@ data class AppSettings(
     val dnsMaxPollIntervalMs: Int = 10000,
     /** Hotshare LAN/hotspot SOCKS5 sharing. Disabled keeps the balancer loopback-only. */
     val share: ShareSettings = ShareSettings(),
+    /** Optional live per-query Smart Resolver Pool. */
+    val smartPool: SmartPoolSettings = SmartPoolSettings(),
     /** all | bypass | only */
     val splitMode: String = "all",
     val bypassPackages: List<String> = emptyList(),

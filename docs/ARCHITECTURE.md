@@ -96,8 +96,11 @@ Disabled ──enable──▶ Connecting ──ok──▶ Healthy
    * absent from new config → stop only that clone;
    * new id → start a new clone.
 4. Compare the global transport fingerprint (buffers, SSH cipher, TCP_NODELAY,
-   KCP mode, connect timeout, DNS polling). A change recycles every clone
-   because these values are read when a session is built.
+   KCP mode, connect timeout, DNS polling, Smart Resolver Pool enabled/mode and
+   shared-mode resolver set). A change recycles every clone because these
+   values are read when a session is built. Live Smart Pool policy fields
+   (strategy, duplication, concurrency, probe/recovery timings) are excluded so
+   tuning them never restarts healthy clones.
 5. Rebind SOCKS/UDPGW listeners only when their ports/host changed.
 6. Return a report (`kept`, `restarted`, `started`, `removed`, `socksRebound`).
 
@@ -205,6 +208,11 @@ resets counters and rate baselines without touching transports.
 
 Kotlin merges hev TUN counters (`TXPkts, TXBytes, RXPkts, RXBytes`) so the
 Dashboard can show all-app traffic while per-clone rows show proxied traffic.
+
+The snapshot also carries `smartPool` and extended `resolvers` rows for the
+optional Smart Resolver Pool (per-query balancing, learned capacity, rate-limit
+backoff and recovery). See [SMART_POOL.md](SMART_POOL.md) for architecture,
+phased rollout, configuration, telemetry and compatibility details.
 
 ## Failures and guarantees
 

@@ -74,6 +74,13 @@ type Options struct {
 	// schedule. Zero keeps the upstream values.
 	DNSPollInterval    time.Duration
 	DNSMaxPollInterval time.Duration
+
+	// Resolvers enables the smart multi-resolver query transport when it is
+	// non-empty and QueryPolicy is set. ResolverAddr / ResolverType remain the
+	// legacy single-resolver path.
+	Resolvers    []ResolverTarget
+	QueryPolicy  QueryPolicy
+	QueryTimeout time.Duration
 }
 
 // Tunnel is one live dnstt KCP/Noise/smux session.
@@ -129,17 +136,30 @@ func Dial(ctx context.Context, opts Options) (*Tunnel, error) {
 	}
 
 	control := chainSocketControl(opts.Control, opts)
-	addr, err := resolveUDPAddr(ctx, opts.Resolver, opts.ResolverAddr)
-	if err != nil {
-		return nil, err
+	var addr net.Addr
+	var transport net.PacketConn
+	if len(opts.Resolvers) > 0 && opts.QueryPolicy != nil {
+		poolConn, logicalAddr, poolErr := newPoolPacketConn(ctx, opts, control)
+		if poolErr != nil {
+			return nil, poolErr
+		}
+		transport = poolConn
+		addr = logicalAddr
+	} else {
+		udpAddr, resolveErr := resolveUDPAddr(ctx, opts.Resolver, opts.ResolverAddr)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		var lc net.ListenConfig
+		lc.Control = control
+		single, listenErr := lc.ListenPacket(ctx, "udp", ":0")
+		if listenErr != nil {
+			return nil, fmt.Errorf("open udp resolver socket: %w", listenErr)
+		}
+		tuneUDPBuffers(single, opts)
+		transport = single
+		addr = udpAddr
 	}
-	var lc net.ListenConfig
-	lc.Control = control
-	transport, err := lc.ListenPacket(ctx, "udp", ":0")
-	if err != nil {
-		return nil, fmt.Errorf("open udp resolver socket: %w", err)
-	}
-	tuneUDPBuffers(transport, opts)
 
 	dnsConn := NewDNSPacketConn(transport, addr, domain, opts.Logf, opts.DNSPollInterval, opts.DNSMaxPollInterval)
 

@@ -245,6 +245,15 @@ func uniqueResolvers(e *Engine) []ResolverConfig {
 			out = append(out, r)
 		}
 	}
+	if cfg.SmartPool.Enabled && cfg.SmartPool.Mode == SmartModeShared {
+		for _, r := range cfg.Resolvers {
+			if seen[r.Address] {
+				continue
+			}
+			seen[r.Address] = true
+			out = append(out, r)
+		}
+	}
 	return out
 }
 

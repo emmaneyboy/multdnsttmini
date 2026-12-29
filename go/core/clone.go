@@ -433,8 +433,7 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 			c.logf("warn", "compression is enabled in settings but the dnstt/SSH transport negotiates no stream compression; continuing uncompressed")
 		})
 	}
-	dialStart := time.Now()
-	tunnel, err := dnsttclient.Dial(ctx, dnsttclient.Options{
+	opts := dnsttclient.Options{
 		Domain:       c.cfg.Domain,
 		PublicKey:    c.cfg.PublicKey,
 		ResolverType: resolver.Type,
@@ -451,7 +450,12 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 		ConnectTimeout:     c.connectTimeout(),
 		DNSPollInterval:    time.Duration(cfg.DNSPollIntervalMs) * time.Millisecond,
 		DNSMaxPollInterval: time.Duration(cfg.DNSMaxPollIntervalMs) * time.Millisecond,
-	})
+	}
+	if c.engine.resolvers != nil {
+		opts.Resolvers, opts.QueryPolicy = c.engine.resolvers.smartTransportFor(c)
+	}
+	dialStart := time.Now()
+	tunnel, err := dnsttclient.Dial(ctx, opts)
 	if err != nil {
 		if c.engine.resolvers != nil {
 			c.engine.resolvers.recordFailure(resolverKeyValue, err, isTimeoutError(err, ctx))

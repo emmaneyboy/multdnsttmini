@@ -53,5 +53,10 @@ fun stateLabel(state: String): String = when (state) {
     "stopped" -> "Stopped"
     "unknown" -> "Unknown"
     "unavailable" -> "Unavailable"
+    "backoff" -> "Backoff"
+    "recovering" -> "Recovering"
+    "balancing" -> "Balancing"
+    "backing_off" -> "Backing off"
+    "idle" -> "Idle"
     else -> state.replaceFirstChar { it.uppercase() }
 }

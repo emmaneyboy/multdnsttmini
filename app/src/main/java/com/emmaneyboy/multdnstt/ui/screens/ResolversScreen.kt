@@ -215,6 +215,17 @@ fun ResolversScreen(vm: MainViewModel) {
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (telemetry.engine.smartPool.enabled) {
+                                Text(
+                                    "smart pool ${health.poolState} · score " +
+                                        String.format(Locale.US, "%.1f", health.poolScore) +
+                                        " · capacity " + String.format(Locale.US, "%.1f", health.capacityQps) +
+                                        " qps · recent " + String.format(Locale.US, "%.2f", health.recentQps) +
+                                        " qps · rate-limited ${health.rateLimited}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                             if (health.lastError.isNotBlank()) {
                                 Text(
                                     health.lastError,

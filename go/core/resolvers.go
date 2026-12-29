@@ -31,11 +31,17 @@ type resolverStats struct {
 
 	active    int
 	preferred int
+
+	// global marks resolvers from the top-level Config.Resolvers list. They
+	// form the shared Smart Pool candidate set used in shared mode.
+	global bool
+	smart  smartResolverState
 }
 
 // resolverPool keeps continuous per-resolver health scores shared by every
 // clone. It is the source of truth for resolver spread, cooldowns and
-// background probing of fallback resolvers.
+// background probing of fallback resolvers, and owns the live Smart Resolver
+// Pool state (capacity learning, per-query balancing and backoff).
 type resolverPool struct {
 	eng *Engine
 
@@ -43,6 +49,15 @@ type resolverPool struct {
 	stats     map[string]*resolverStats
 	order     []string
 	lastNudge map[string]time.Time
+	smartCfg  SmartPoolConfig
+
+	smartQueries        int64
+	smartDuplicated     int64
+	smartRateLimited    int64
+	smartTimeouts       int64
+	smartLastDecision   string
+	smartLastDecisionAt time.Time
+	smartLastLog        time.Time
 }
 
 func newResolverPool(e *Engine) *resolverPool {
@@ -50,6 +65,7 @@ func newResolverPool(e *Engine) *resolverPool {
 		eng:       e,
 		stats:     map[string]*resolverStats{},
 		lastNudge: map[string]time.Time{},
+		smartCfg:  defaultConfig().SmartPool,
 	}
 }
 
@@ -60,26 +76,45 @@ func resolverKey(r ResolverConfig) string {
 func (p *resolverPool) syncConfig(cfg Config) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.smartCfg = cfg.SmartPool
+	for _, old := range p.stats {
+		old.global = false
+		old.preferred = 0
+	}
 	next := make(map[string]*resolverStats, len(p.stats))
 	order := make([]string, 0, len(p.stats))
+	upsert := func(r ResolverConfig, global bool) *resolverStats {
+		key := resolverKey(r)
+		st := next[key]
+		if st == nil {
+			if old := p.stats[key]; old != nil {
+				st = old
+			} else {
+				st = &resolverStats{}
+			}
+			st.cfg = r
+			st.global = global
+			next[key] = st
+			order = append(order, key)
+		} else if global {
+			st.global = true
+		}
+		return st
+	}
 	for _, clone := range cfg.Clones {
 		for i, r := range clone.Resolvers {
-			key := resolverKey(r)
-			st := next[key]
-			if st == nil {
-				if old := p.stats[key]; old != nil {
-					st = old
-				} else {
-					st = &resolverStats{}
-				}
-				st.cfg = r
-				st.preferred = 0
-				next[key] = st
-				order = append(order, key)
-			}
+			st := upsert(r, false)
 			if i == 0 && clone.Enabled {
 				st.preferred++
 			}
+		}
+	}
+	if p.smartCfg.Enabled && p.smartCfg.Mode == SmartModeShared {
+		// Only the shared pool consumes the top-level resolver list. Keeping
+		// it out of the stats map otherwise avoids background probes for
+		// resolvers no tunnel can use in per-clone mode or when disabled.
+		for _, r := range cfg.Resolvers {
+			upsert(r, true)
 		}
 	}
 	p.stats = next
@@ -200,9 +235,19 @@ func (p *resolverPool) recordProbe(key string, rtt time.Duration, err error, tim
 	p.mu.Unlock()
 	if err != nil {
 		p.recordFailure(key, err, timeout)
-		return
+	} else {
+		p.recordSuccess(key, rtt)
 	}
-	p.recordSuccess(key, rtt)
+	if p.smartCfgEnabled() {
+		p.smartApplyProbe(key, err == nil, rtt)
+	}
+}
+
+func (p *resolverPool) smartCfgEnabled() bool {
+	p.mu.Lock()
+	enabled := p.smartCfg.Enabled
+	p.mu.Unlock()
+	return enabled
 }
 
 func (p *resolverPool) scoreLocked(st *resolverStats, now time.Time) float64 {
@@ -263,6 +308,12 @@ func (p *resolverPool) hasDegraded() bool {
 		if st.consecutiveFailures > 0 || st.softFailures > 0 || now.Before(st.cooldownUntil) {
 			return true
 		}
+		if p.smartCfg.Enabled {
+			switch p.smartStateLocked(st, now) {
+			case "degraded", "recovering", "backoff":
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -298,6 +349,15 @@ func (p *resolverPool) snapshotLocked(st *resolverStats, now time.Time) Resolver
 	if !st.lastProbe.IsZero() {
 		lastProbeMs = st.lastProbe.UnixMilli()
 	}
+	poolState := p.stateLocked(st, now)
+	if p.smartCfg.Enabled {
+		p.smartTickLocked(st, now)
+		poolState = p.smartStateLocked(st, now)
+	}
+	backoffUntilMs := int64(0)
+	if !st.smart.backoffUntil.IsZero() {
+		backoffUntilMs = st.smart.backoffUntil.UnixMilli()
+	}
 	return ResolverSnapshot{
 		ID:                  st.cfg.ID,
 		Name:                st.cfg.Name,
@@ -317,6 +377,18 @@ func (p *resolverPool) snapshotLocked(st *resolverStats, now time.Time) Resolver
 		PreferredClones:     st.preferred,
 		LastError:           st.lastError,
 		LastProbeMs:         lastProbeMs,
+		Global:              st.global,
+		PoolState:           poolState,
+		PoolScore:           p.smartScoreLocked(st, now),
+		CapacityQPS:         st.smart.capacityQPS,
+		RecentQPS:           st.smart.recentQPS,
+		PoolQueries:         st.smart.queries,
+		PoolSuccesses:       st.smart.smartSuccess,
+		PoolFailures:        st.smart.smartFailures,
+		RateLimited:         st.smart.rateLimitTotal,
+		PoolTimeouts:        st.smart.timeoutTotal,
+		BackoffUntilMs:      backoffUntilMs,
+		CooldownReason:      st.smart.cooldownReason,
 	}
 }
 
@@ -458,6 +530,13 @@ func (p *resolverPool) quickChoose(ctx context.Context, e *Engine, c *clone) *Re
 	return p.choose(c.cfg, c.cfg.ID)
 }
 
+func (p *resolverPool) probeInterval() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	interval := p.probeIntervalLocked()
+	return interval
+}
+
 func (p *resolverPool) startProbeLoop(ctx context.Context) {
 	go func() {
 		timer := time.NewTimer(2 * time.Second)
@@ -468,8 +547,8 @@ func (p *resolverPool) startProbeLoop(ctx context.Context) {
 				return
 			case <-timer.C:
 				p.probeDue(ctx, 4)
-				interval := 20 * time.Second
-				if p.hasDegraded() {
+				interval := p.probeInterval()
+				if p.hasDegraded() && interval > 5*time.Second {
 					interval = 5 * time.Second
 				}
 				timer.Reset(interval)
@@ -512,6 +591,16 @@ func (p *resolverPool) probeDue(ctx context.Context, limit int) {
 		default:
 			if st.preferred == 0 {
 				rank = 1
+			}
+		}
+		if p.smartCfg.Enabled {
+			switch p.smartStateLocked(st, now) {
+			case "backoff":
+				rank = 4
+			case "degraded", "recovering":
+				if rank < 3 {
+					rank = 3
+				}
 			}
 		}
 		cands = append(cands, candidate{r: st.cfg, rank: rank, last: st.lastProbe})
