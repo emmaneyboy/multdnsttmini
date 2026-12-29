@@ -40,19 +40,56 @@ func TestParseConfigKeepsExplicitUnlimitedReconnect(t *testing.T) {
 	}
 }
 
-func TestParseConfigRejectsNonUDPResolvers(t *testing.T) {
-	for _, resolverType := range []string{"dot", "doh"} {
+func TestParseConfigAcceptsUDPDoTDoHResolvers(t *testing.T) {
+	for _, resolverType := range []string{"udp", "dot", "doh"} {
 		raw := `{"clones":[{"id":"clone-1","resolvers":[{"type":"` + resolverType + `","address":"1.1.1.1"}]}]}`
+		cfg, err := parseConfig(raw)
+		if err != nil {
+			t.Errorf("parseConfig rejected resolver type %q: %v", resolverType, err)
+			continue
+		}
+		if got := cfg.Clones[0].Resolvers[0].Type; got != resolverType {
+			t.Errorf("clone resolver type = %q, want %q", got, resolverType)
+		}
+	}
+	for _, resolverType := range []string{"tcp", "doh2"} {
+		raw := `{"clones":[{"id":"clone-1","resolvers":[{"type":"` + resolverType + `","address":"1.1.1.1:53"}]}]}`
 		if _, err := parseConfig(raw); err == nil {
-			t.Errorf("parseConfig accepted resolver type %q; only udp is supported", resolverType)
+			t.Errorf("parseConfig accepted unsupported resolver type %q", resolverType)
 		}
 	}
 }
 
-func TestNormalizeResolverDefaultsUDPPort(t *testing.T) {
-	resolver := normalizeResolver(ResolverConfig{Type: "UDP", Address: "8.8.8.8"})
-	if resolver.Type != "udp" || resolver.Address != "8.8.8.8:53" {
-		t.Fatalf("normalized resolver = %+v, want udp 8.8.8.8:53", resolver)
+func TestNormalizeResolverAddresses(t *testing.T) {
+	tests := []struct {
+		in   ResolverConfig
+		typ  string
+		addr string
+	}{
+		{ResolverConfig{Type: "UDP", Address: "8.8.8.8"}, "udp", "8.8.8.8:53"},
+		{ResolverConfig{Type: "dot", Address: "1.1.1.1"}, "dot", "1.1.1.1:853"},
+		{ResolverConfig{Type: "DoH", Address: "cloudflare-dns.com/dns-query"}, "doh", "https://cloudflare-dns.com/dns-query"},
+	}
+	for _, tt := range tests {
+		resolver := normalizeResolver(tt.in)
+		if resolver.Type != tt.typ || resolver.Address != tt.addr {
+			t.Errorf("normalizeResolver(%+v) = %+v, want %s %s", tt.in, resolver, tt.typ, tt.addr)
+		}
+	}
+}
+
+func TestConfigUTLSDefaultAndFingerprint(t *testing.T) {
+	cfg, err := parseConfig(`{"clones":[]}`)
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if cfg.UTLS != "default" {
+		t.Fatalf("UTLS = %q, want default", cfg.UTLS)
+	}
+	changed := cfg
+	changed.UTLS = "none"
+	if cfg.transportFingerprint() == changed.transportFingerprint() {
+		t.Fatal("transport fingerprint must change when TLS camouflage changes")
 	}
 }
 

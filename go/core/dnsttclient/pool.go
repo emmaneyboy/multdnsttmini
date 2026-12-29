@@ -2,20 +2,26 @@ package dnsttclient
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	utls "github.com/refraction-networking/utls"
+	"www.bamsoftware.com/git/dnstt.git/turbotunnel"
 )
 
 // ResolverTarget identifies one resolver that can carry DNS queries for a
-// tunnel. A single tunnel keeps one UDP socket per target and asks the
+// tunnel. A single tunnel keeps one long-lived packet connection per target
+// (protected UDP socket, DoT TLS stream or DoH HTTP transport) and asks the
 // QueryPolicy which targets should receive each query.
 type ResolverTarget struct {
 	Key     string
@@ -57,7 +63,7 @@ const (
 
 type poolTarget struct {
 	target ResolverTarget
-	addr   *net.UDPAddr
+	addr   net.Addr
 	conn   net.PacketConn
 }
 
@@ -88,8 +94,8 @@ func (pd *pendingDNS) isReserved(key string) bool {
 
 // poolPacketConn presents one logical DNS resolver connection to DNSPacketConn
 // while actually spreading (and optionally duplicating) individual queries
-// across several protected UDP resolver sockets. Every socket is opened with
-// the caller's protect control hook.
+// across several protected UDP, DoT or DoH resolver transports. Every socket
+// is opened with the caller's protect control hook.
 type poolPacketConn struct {
 	policy       QueryPolicy
 	queryTimeout time.Duration
@@ -115,12 +121,16 @@ type poolPacketConn struct {
 	recent    map[uint16]time.Time
 }
 
-func newPoolPacketConn(ctx context.Context, opts Options, control func(network, address string, c syscall.RawConn) error) (*poolPacketConn, *net.UDPAddr, error) {
+func newPoolPacketConn(ctx context.Context, opts Options, control func(network, address string, c syscall.RawConn) error) (*poolPacketConn, net.Addr, error) {
 	if opts.QueryPolicy == nil {
 		return nil, nil, errors.New("multi-resolver transport requires a query policy")
 	}
 	if len(opts.Resolvers) == 0 {
 		return nil, nil, errors.New("no resolvers for multi-resolver transport")
+	}
+	fingerprint, fpErr := resolveUTLS(opts.UTLS)
+	if fpErr != nil {
+		return nil, nil, fmt.Errorf("utls: %w", fpErr)
 	}
 	poolCtx, cancel := context.WithCancel(ctx)
 	timeout := opts.QueryTimeout
@@ -153,17 +163,23 @@ func newPoolPacketConn(ctx context.Context, opts Options, control func(network, 
 		skipErr = err
 		emit(opts.Logf, "warn", "resolver pool skipping %s: %v", address, err)
 	}
+	dialer := &net.Dialer{Control: control}
+	if opts.Resolver != nil {
+		dialer.Resolver = opts.Resolver
+	}
 	for _, target := range opts.Resolvers {
 		if len(pc.targets) >= maxPoolTargets {
 			break
 		}
-		if !strings.EqualFold(strings.TrimSpace(target.Type), "udp") {
-			if target.Type == "" {
-				target.Type = "udp"
-			} else {
-				skip(target.Address, fmt.Errorf("unsupported resolver type %q in pool", target.Type))
-				continue
-			}
+		target.Type = strings.ToLower(strings.TrimSpace(target.Type))
+		if target.Type == "" {
+			target.Type = "udp"
+		}
+		switch target.Type {
+		case "udp", "dot", "doh":
+		default:
+			skip(target.Address, fmt.Errorf("unsupported resolver type %q in pool", target.Type))
+			continue
 		}
 		key := target.Key
 		if key == "" {
@@ -173,22 +189,12 @@ func newPoolPacketConn(ctx context.Context, opts Options, control func(network, 
 		if _, exists := pc.targets[key]; exists {
 			continue
 		}
-		lookupCtx, lookupCancel := context.WithTimeout(poolCtx, 3*time.Second)
-		addr, err := resolveUDPAddr(lookupCtx, opts.Resolver, target.Address)
-		lookupCancel()
+		pt, err := openPoolTarget(poolCtx, opts, target, control, dialer, fingerprint)
 		if err != nil {
 			skip(target.Address, err)
 			continue
 		}
-		var lc net.ListenConfig
-		lc.Control = control
-		conn, err := lc.ListenPacket(poolCtx, "udp", ":0")
-		if err != nil {
-			skip(target.Address, fmt.Errorf("open udp resolver socket: %w", err))
-			continue
-		}
-		tuneUDPBuffers(conn, opts)
-		pc.targets[key] = &poolTarget{target: target, addr: addr, conn: conn}
+		pc.targets[key] = pt
 		pc.order = append(pc.order, key)
 	}
 	if len(pc.targets) == 0 {
@@ -209,6 +215,63 @@ func newPoolPacketConn(ctx context.Context, opts Options, control func(network, 
 	pc.wg.Add(1)
 	go pc.sweepLoop()
 	return pc, first.addr, nil
+}
+
+// openPoolTarget builds one long-lived protected resolver transport for the
+// target's protocol: UDP socket, DoT TLS stream or DoH HTTP transport.
+func openPoolTarget(ctx context.Context, opts Options, target ResolverTarget, control func(network, address string, c syscall.RawConn) error, dialer *net.Dialer, fingerprint *utls.ClientHelloID) (*poolTarget, error) {
+	switch target.Type {
+	case "udp":
+		lookupCtx, lookupCancel := context.WithTimeout(ctx, 3*time.Second)
+		addr, err := resolveUDPAddr(lookupCtx, opts.Resolver, target.Address)
+		lookupCancel()
+		if err != nil {
+			return nil, err
+		}
+		var lc net.ListenConfig
+		lc.Control = control
+		conn, err := lc.ListenPacket(ctx, "udp", ":0")
+		if err != nil {
+			return nil, fmt.Errorf("open udp resolver socket: %w", err)
+		}
+		tuneUDPBuffers(conn, opts)
+		return &poolTarget{target: target, addr: addr, conn: conn}, nil
+
+	case "dot":
+		addr := target.Address
+		if _, _, err := net.SplitHostPort(addr); err != nil {
+			addr = net.JoinHostPort(strings.Trim(addr, "[]"), "853")
+		}
+		dialTLS := func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if fingerprint == nil {
+				d := &tls.Dialer{NetDialer: dialer}
+				return d.DialContext(ctx, network, addr)
+			}
+			return utlsDialContext(ctx, network, addr, nil, fingerprint, dialer)
+		}
+		conn, err := NewTLSPacketConn(ctx, addr, dialTLS, opts.Logf)
+		if err != nil {
+			return nil, fmt.Errorf("dot %s: %w", addr, err)
+		}
+		return &poolTarget{target: target, addr: turbotunnel.DummyAddr{}, conn: conn}, nil
+
+	case "doh":
+		var rt http.RoundTripper
+		if fingerprint == nil {
+			tr := http.DefaultTransport.(*http.Transport).Clone()
+			tr.Proxy = nil // match dnstt-client: no environment proxy
+			tr.DialContext = dialer.DialContext
+			rt = tr
+		} else {
+			rt = NewUTLSRoundTripper(nil, fingerprint, dialer)
+		}
+		conn, err := NewHTTPPacketConn(ctx, rt, target.Address, 32, opts.Logf)
+		if err != nil {
+			return nil, fmt.Errorf("doh %s: %w", target.Address, err)
+		}
+		return &poolTarget{target: target, addr: turbotunnel.DummyAddr{}, conn: conn}, nil
+	}
+	return nil, fmt.Errorf("unsupported resolver type %q in pool", target.Type)
 }
 
 func (p *poolPacketConn) readLoop(t *poolTarget) {

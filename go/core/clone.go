@@ -435,16 +435,18 @@ func (c *clone) connect(ctx context.Context) (*cloneSession, error) {
 		PublicKey:    c.cfg.PublicKey,
 		ResolverType: logicalResolver.Type,
 		ResolverAddr: logicalResolver.Address,
+		UTLS:         cfg.UTLS,
 		Resolvers:    targets,
 		QueryPolicy:  policy,
 		Control:      c.engine.control,
 		// The app package is excluded from the VPN, so host-name resolution
-		// may use the Android system resolver. The tunnel's UDP sockets are
-		// protected by Control.
+		// may use the Android system resolver. Resolver UDP/DoT/DoH sockets
+		// are protected by Control.
 		Resolver:           nil,
 		Logf:               logf,
 		SendBufferBytes:    cfg.sendBufferBytes(),
 		RecvBufferBytes:    cfg.recvBufferBytes(),
+		TCPNoDelay:         cfg.TCPNoDelay,
 		KCPNoDelay:         cfg.KCPNoDelay,
 		ConnectTimeout:     c.connectTimeout(),
 		DNSPollInterval:    time.Duration(cfg.DNSPollIntervalMs) * time.Millisecond,

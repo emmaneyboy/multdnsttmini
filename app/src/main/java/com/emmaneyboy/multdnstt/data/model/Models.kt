@@ -58,7 +58,7 @@ data class ResolverEntry(
     val id: String = newId(),
     val name: String = "",
     val address: String = "",
-    /** udp */
+    /** udp | dot | doh */
     val type: String = "udp",
     val enabled: Boolean = true,
     val preset: Boolean = false,
@@ -77,7 +77,7 @@ private val retiredResolverPresetAddresses = setOf(
 )
 
 fun ResolverEntry.isSupportedResolver(): Boolean =
-    type.equals("udp", ignoreCase = true) &&
+    type.lowercase() in setOf("udp", "dot", "doh") &&
         !(preset && (id in retiredResolverPresetIds || address in retiredResolverPresetAddresses))
 
 /** Smart Resolver Pool policy. Smart Pool Only: always enabled, never bypassed. */
@@ -214,6 +214,8 @@ data class AppSettings(
     val mainConnectionTimeoutSec: Int = 60,
     val dns1: String = "8.8.8.8",
     val dns2: String = "8.8.4.4",
+    /** dnstt TLS camouflage for DoH/DoT: "default" (uTLS) or "none" (Go TLS). */
+    val utls: String = "default",
     val logLevel: String = "info",
     val maxConns: Int = 512,
     val autoReconnect: Boolean = true,
@@ -316,6 +318,20 @@ fun defaultResolvers(): List<ResolverEntry> = listOf(
         name = "GLO 4",
         address = "10.159.83.82:53",
         type = "udp",
+        preset = true,
+    ),
+    ResolverEntry(
+        id = "preset-cloudflare-dot",
+        name = "Cloudflare DoT",
+        address = "1.1.1.1:853",
+        type = "dot",
+        preset = true,
+    ),
+    ResolverEntry(
+        id = "preset-cloudflare-doh",
+        name = "Cloudflare DoH",
+        address = "https://cloudflare-dns.com/dns-query",
+        type = "doh",
         preset = true,
     ),
 )

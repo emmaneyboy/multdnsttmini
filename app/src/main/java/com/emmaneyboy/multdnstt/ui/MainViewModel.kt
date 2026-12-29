@@ -479,13 +479,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------------
 
     fun saveResolver(entry: ResolverEntry) {
-        val udpEntry = entry.copy(type = "udp")
+        val saved = entry.copy(type = entry.type.lowercase().ifBlank { "udp" })
         persist("Resolver saved") { s ->
-            val exists = s.resolvers.any { it.id == udpEntry.id }
+            val exists = s.resolvers.any { it.id == saved.id }
             val resolvers = if (exists) {
-                s.resolvers.map { if (it.id == udpEntry.id) udpEntry else it }
+                s.resolvers.map { if (it.id == saved.id) saved else it }
             } else {
-                s.resolvers + udpEntry
+                s.resolvers + saved
             }
             s.copy(resolvers = resolvers)
         }
@@ -743,7 +743,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val resolvers = s.resolvers.toMutableList()
                     payload.resolvers
                         .filter { it.isSupportedResolver() }
-                        .map { it.copy(type = "udp") }
+                        .map { it.copy(type = it.type.lowercase().ifBlank { "udp" }) }
                         .forEach { incoming ->
                             val existing = resolvers.firstOrNull {
                                 it.type == incoming.type && it.address == incoming.address

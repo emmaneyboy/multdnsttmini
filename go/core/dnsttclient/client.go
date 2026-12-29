@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	utls "github.com/refraction-networking/utls"
 	"github.com/xtaci/kcp-go/v5"
 	"github.com/xtaci/smux"
 	"www.bamsoftware.com/git/dnstt.git/dns"
@@ -26,6 +27,10 @@ const (
 	// handshakeTimeout bounds the Noise handshake. KCP itself retransmits, so
 	// without this a dead resolver could keep a clone in Connecting forever.
 	handshakeTimeout = 45 * time.Second
+
+	// DefaultUTLSDistribution is the fingerprint distribution used by
+	// dnstt-client when -utls is not specified.
+	DefaultUTLSDistribution = "4*random,3*Firefox_120,1*Firefox_105,3*Chrome_120,1*Chrome_102,1*iOS_14,1*iOS_13"
 )
 
 // Options describes one dnstt tunnel endpoint. The caller builds a fresh
@@ -39,19 +44,25 @@ type Options struct {
 	// leading "0x" is tolerated.
 	PublicKey string
 
-	// ResolverType must be "udp".
+	// ResolverType is "udp", "dot" or "doh".
 	ResolverType string
 
-	// ResolverAddr is a UDP DNS server in host:port form.
+	// ResolverAddr is host:port for udp/dot and the full URL for doh.
 	ResolverAddr string
+
+	// UTLS selects the TLS fingerprint distribution for DoH/DoT. "default"
+	// or an empty string uses DefaultUTLSDistribution, "none" uses the
+	// standard Go TLS stack, and any other value is parsed by the upstream
+	// weighted-list syntax (for example "3*Firefox,1*Chrome").
+	UTLS string
 
 	// Control is VpnService.protect for every outbound socket.
 	Control func(network, address string, c syscall.RawConn) error
 
-	// Resolver resolves resolver host names. When nil, the Go default resolver
-	// is used. The Android caller leaves it nil because the app package is
-	// excluded from the VPN; outbound tunnel sockets are still protected through
-	// Control.
+	// Resolver resolves resolver host names and DoH hosts. When nil, the Go
+	// default resolver is used. The Android caller leaves it nil because the
+	// app package is excluded from the VPN; outbound tunnel sockets are still
+	// protected through Control.
 	Resolver *net.Resolver
 
 	// Logf receives transport logs. Optional.
@@ -62,6 +73,9 @@ type Options struct {
 	// defaults.
 	SendBufferBytes int
 	RecvBufferBytes int
+
+	// TCPNoDelay disables Nagle on DoT/DoH sockets.
+	TCPNoDelay bool
 
 	// KCPNoDelay selects the low-latency KCP profile (fast retransmit) instead
 	// of the upstream compatibility profile.
@@ -136,7 +150,9 @@ func Dial(ctx context.Context, opts Options) (*Tunnel, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid public key: %w", err)
 	}
-	if !strings.EqualFold(strings.TrimSpace(opts.ResolverType), "udp") {
+	switch strings.ToLower(strings.TrimSpace(opts.ResolverType)) {
+	case "", "udp", "dot", "doh":
+	default:
 		return nil, fmt.Errorf("unsupported resolver type %q", opts.ResolverType)
 	}
 
@@ -290,8 +306,24 @@ func (t *Tunnel) Close() error {
 	return t.closeErr
 }
 
-// chainSocketControl composes the VpnService protect callback with send/receive
-// buffer tuning. Options are applied when the protected UDP socket is created.
+func resolveUTLS(spec string) (id *utls.ClientHelloID, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			id, err = nil, fmt.Errorf("invalid uTLS distribution: %v", r)
+		}
+	}()
+	switch strings.ToLower(strings.TrimSpace(spec)) {
+	case "", "default":
+		spec = DefaultUTLSDistribution
+	case "none", "off", "disabled":
+		return nil, nil
+	}
+	return sampleUTLSDistribution(spec)
+}
+
+// chainSocketControl composes the VpnService protect callback with optional
+// TCP_NODELAY and send/receive buffer tuning. Options are applied at socket
+// creation so they also cover uTLS, DoT and HTTP/2 sockets.
 func chainSocketControl(base func(network, address string, c syscall.RawConn) error, opts Options) func(network, address string, c syscall.RawConn) error {
 	return func(network, address string, c syscall.RawConn) error {
 		if base != nil {
@@ -303,6 +335,9 @@ func chainSocketControl(base func(network, address string, c syscall.RawConn) er
 			return nil
 		}
 		return c.Control(func(fd uintptr) {
+			if strings.HasPrefix(network, "tcp") && opts.TCPNoDelay {
+				_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_NODELAY, 1)
+			}
 			if opts.SendBufferBytes > 0 {
 				_ = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_SNDBUF, opts.SendBufferBytes)
 			}

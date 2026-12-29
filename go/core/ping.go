@@ -2,9 +2,12 @@ package core
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -295,10 +298,55 @@ func fillPingResolver(e *Engine, r ResolverConfig, out *PingResolver) {
 }
 
 func resolverProbe(ctx context.Context, e *Engine, r ResolverConfig, timeout time.Duration) error {
-	if !strings.EqualFold(strings.TrimSpace(r.Type), "udp") {
-		return fmt.Errorf("unsupported resolver type %q; only udp is supported", r.Type)
+	switch strings.ToLower(strings.TrimSpace(r.Type)) {
+	case "doh":
+		host, err := dohHost(r.Address)
+		if err != nil {
+			return err
+		}
+		return tlsReachability(ctx, e, net.JoinHostPort(host, "443"), host, timeout)
+	case "dot":
+		host := r.Address
+		serverName := host
+		if _, _, err := net.SplitHostPort(host); err == nil {
+			serverName, _, _ = net.SplitHostPort(host)
+		} else {
+			host = net.JoinHostPort(strings.Trim(host, "[]"), "853")
+			serverName = strings.Trim(serverName, "[]")
+		}
+		return tlsReachability(ctx, e, host, serverName, timeout)
+	case "udp", "":
+		return dnsExchange(ctx, e, "udp", r.Address, timeout)
+	default:
+		return fmt.Errorf("unsupported resolver type %q; supported types are udp, dot and doh", r.Type)
 	}
-	return dnsExchange(ctx, e, "udp", r.Address, timeout)
+}
+
+func tlsReachability(ctx context.Context, e *Engine, address, serverName string, timeout time.Duration) error {
+	dialer := &net.Dialer{Timeout: timeout, Control: e.control}
+	tlsDialer := &tls.Dialer{
+		NetDialer: dialer,
+		Config:    &tls.Config{InsecureSkipVerify: true, ServerName: serverName},
+	}
+	conn, err := tlsDialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
+func dohHost(raw string) (string, error) {
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if u.Hostname() == "" {
+		return "", errors.New("doh url has no host")
+	}
+	return u.Hostname(), nil
 }
 
 func dnsExchange(ctx context.Context, e *Engine, network, address string, timeout time.Duration) error {

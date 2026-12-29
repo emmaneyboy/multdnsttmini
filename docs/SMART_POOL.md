@@ -4,8 +4,8 @@
 > source of truth for all DNS query distribution. There is no legacy
 > single-preferred-resolver sticky mode, no sequential fallback loop, no
 > quick probe-on-connect picker, and no UI or setting that can disable,
-> bypass, or override the pool. DoT/DoH are intentionally not implemented;
-> UDP is the only resolver transport in this build.
+> bypass, or override the pool. Resolver candidates may be **UDP, DoT or DoH**
+> and all three are scheduled by the same pool policy.
 
 Smart Pool Only applies to **resolver** selection for the dnstt transport.
 Clone selection for TCP/UDP proxying (SSH/SOCKS/udpgw) remains the separate
@@ -34,7 +34,10 @@ resolverPool (single source of truth)
         └─ duplication: 1–3 distinct targets, first valid answer wins
         │
         ▼
-poolPacketConn  ── one long-lived protected UDP socket per resolver ──▶ DNS
+poolPacketConn  ── one long-lived protected transport per resolver ──▶ DNS
+                   ├─ UDP: protected UDP socket
+                   ├─ DoT: TLS stream (length-prefixed DNS, RFC 7858)
+                   └─ DoH: HTTPS POST (application/dns-message, RFC 8484)
         ▲
         │ first valid reply wins; duplicate siblings shadowed; timeouts swept
         ▼
@@ -67,14 +70,14 @@ if called without pool config (`legacyResolverSelectionEnabled = false`).
 | Query duplication | 1–3 distinct resolvers; first valid answer wins with sibling shadowing |
 | Backoff + recovery | REFUSED/SERVFAIL/timeout/probe failure backoff; cooldown + required successes |
 | Background probing | Single pool probe loop; healthy and degraded intervals are configurable |
-| Long-lived protected UDP sockets | One per candidate resolver per tunnel, opened via `VpnService.protect` |
+| Long-lived protected resolver transports | One UDP/DoT/DoH transport per candidate resolver per tunnel, opened via `VpnService.protect` |
 | Live telemetry | Pool state, active/total, best/worst, per-resolver score/capacity/RTT/success/in-flight/backoff |
 | Legacy preferred/fallback selection | Removed / permanently disabled |
 | Quick resolver probe on connect | Removed |
 | Manual force-resolver / shuffle override | Removed from UI and ViewModel |
 | Resolver reorder to override pool | Removed from UI and ViewModel |
 | Manual resolver re-probe buttons | Removed; pool background probes are authoritative |
-| DoT / DoH in pool | Not implemented — future work; only UDP accepted |
+| Resolver transports in pool | UDP, DoT (RFC 7858), DoH (RFC 8484), including uTLS camouflage for DoT/DoH |
 
 ### Soft preference, never sticky
 
@@ -255,6 +258,9 @@ Existing suites updated/kept:
     errors when `PlanQuery` returns nil; no packet/outcome.
   - `TestDialRejectsLegacySingleResolverPath`: `dnsttclient.Dial` without pool
     targets/policy returns the permanent legacy-disabled error.
+  - `go/core/config_test.go`: UDP/DoT/DoH resolver types accepted and
+    normalized (default ports 53/853, DoH https:// prefix), unsupported types
+    rejected, `utls` default and transport fingerprint change.
 - `go/core/dnsttclient/pool_test.go`: protected sockets, duplicate shadowing,
   first-answer-wins, rate-limit classification, timeout sweep, close release,
   skipped target release.
@@ -300,8 +306,9 @@ Existing suites updated/kept:
 
 ## 9. Performance and battery notes
 
-- One long-lived protected UDP socket per candidate resolver per tunnel
-  (capped at 64 targets); no per-query socket/goroutine allocation.
+- One long-lived protected transport per candidate resolver per tunnel
+  (UDP socket, DoT TLS stream or DoH HTTP transport; capped at 64 targets); no
+  per-query socket/goroutine allocation.
 - The hot path is mutex-protected map lookup, capacity bucket update and
   throttled decision logging.
 - Default duplication is 1; raising it multiplies upstream query traffic.
@@ -309,10 +316,27 @@ Existing suites updated/kept:
 - Retired DNS IDs are bounded and lazily pruned; reservations release on
   timeout, write error, shadowing and tunnel close.
 
-## 10. Future work
+## 10. Resolver transports — UDP, DoT and DoH
 
-DoT/DoH transports are explicitly out of scope for this build. Extending the
-pool later means adding a typed socket/stream abstraction behind
-`poolPacketConn` while keeping `QueryPolicy`, scoring, backoff and telemetry
-unchanged. Until then only `udp` is accepted by validation and both config
-normalizers.
+All three resolver types are accepted by configuration validation and opened
+as long-lived protected pool targets:
+
+- **UDP** (`type=udp`, default `:53`): one protected UDP socket per target.
+- **DoT** (`type=dot`, default `:853`): upstream `TLSPacketConn` with
+  length-prefixed DNS over a reconnecting TLS stream (RFC 7858).
+- **DoH** (`type=doh`, full URL, default `https://` prefix): upstream
+  `HTTPPacketConn` sending `application/dns-message` POST requests (RFC 8484)
+  through either standard Go TLS or the uTLS round tripper.
+
+The `utls` setting (`default` uTLS distribution or `none` standard Go TLS) is
+part of `transportFingerprint`, so changing TLS camouflage recycles clones.
+Every TCP/TLS socket uses the same `VpnService.protect` control hook and
+`TCP_NODELAY`/buffer tuning as the rest of the engine. DoT/DoH responses and
+failures flow through the same `poolPacketConn` ID rewriting, duplication,
+shadowing, timeout sweep and smart-pool backoff telemetry as UDP.
+
+`ResolverEntry.isSupportedResolver()` accepts `udp`, `dot` and `doh`;
+Cloudflare DoT/DoH presets are available alongside the UDP presets, and the
+Resolver dialog exposes a UDP/DoT/DoH protocol selector. Background resolver
+probes perform a protected UDP DNS exchange for UDP and a protected TLS
+reachability check for DoT/DoH.

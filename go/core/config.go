@@ -86,7 +86,7 @@ type ResolverConfig struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Address string `json:"address"`
-	Type    string `json:"type"` // udp
+	Type    string `json:"type"` // udp | dot | doh
 }
 
 // ShareAuthConfig controls optional SOCKS5 user/pass authentication for Hotshare.
@@ -146,6 +146,7 @@ type Config struct {
 	MappedDNSAddress  string `json:"mappedDnsAddress"` // address hev's mapped DNS listens on
 	KeepAliveSeconds  int    `json:"keepAliveSeconds"`
 	KeepAliveTarget   string `json:"keepAliveTarget"`
+	UTLS              string `json:"utls"` // default | none | uTLS distribution
 	MaxConns          int    `json:"maxConns"`
 	ConnectTimeoutSec int    `json:"connectTimeoutSec"`
 	AutoReconnect     bool   `json:"autoReconnect"`
@@ -275,6 +276,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.KeepAliveTarget == "" || !strings.Contains(c.KeepAliveTarget, ":") {
 		c.KeepAliveTarget = "1.1.1.1:443"
+	}
+	if strings.TrimSpace(c.UTLS) == "" {
+		c.UTLS = "default"
 	}
 	if c.MaxConns <= 0 {
 		c.MaxConns = 512
@@ -448,9 +452,9 @@ func (c *Config) validate() error {
 		}
 		seen[c.Clones[i].ID] = true
 		for _, resolver := range c.Clones[i].Resolvers {
-			if resolver.Type != "udp" {
+			if !isSupportedResolverType(resolver.Type) {
 				return fmt.Errorf(
-					"clone %q has unsupported resolver type %q; only udp is supported",
+					"clone %q has unsupported resolver type %q; supported types are udp, dot and doh",
 					c.Clones[i].ID,
 					resolver.Type,
 				)
@@ -458,9 +462,9 @@ func (c *Config) validate() error {
 		}
 	}
 	for _, resolver := range c.Resolvers {
-		if resolver.Type != "udp" {
+		if !isSupportedResolverType(resolver.Type) {
 			return fmt.Errorf(
-				"resolver %q has unsupported resolver type %q; only udp is supported",
+				"resolver %q has unsupported resolver type %q; supported types are udp, dot and doh",
 				resolver.Address,
 				resolver.Type,
 			)
@@ -483,6 +487,15 @@ func (c *Config) validate() error {
 		}
 	}
 	return nil
+}
+
+func isSupportedResolverType(resolverType string) bool {
+	switch strings.ToLower(strings.TrimSpace(resolverType)) {
+	case "udp", "dot", "doh":
+		return true
+	default:
+		return false
+	}
 }
 
 func normalizeShareAuthMode(mode string) string {
@@ -563,9 +576,17 @@ func normalizeResolver(r ResolverConfig) ResolverConfig {
 		r.Name = r.Address
 	}
 	switch r.Type {
-	case "udp":
-		if !strings.Contains(r.Address, ":") {
-			r.Address = net.JoinHostPort(r.Address, "53")
+	case "udp", "dot":
+		port := "53"
+		if r.Type == "dot" {
+			port = "853"
+		}
+		if _, _, err := net.SplitHostPort(r.Address); err != nil {
+			r.Address = net.JoinHostPort(strings.Trim(r.Address, "[]"), port)
+		}
+	case "doh":
+		if !strings.Contains(r.Address, "://") {
+			r.Address = "https://" + r.Address
 		}
 	}
 	return r
@@ -678,6 +699,7 @@ func (c Config) transportFingerprint() string {
 		KCPNoDelay           bool
 		DNSPollIntervalMs    int
 		DNSMaxPollIntervalMs int
+		UTLS                 string
 		SmartPoolEnabled     bool
 		SmartPoolMode        string
 		SmartPoolResolvers   string
@@ -690,6 +712,7 @@ func (c Config) transportFingerprint() string {
 		KCPNoDelay:           c.KCPNoDelay,
 		DNSPollIntervalMs:    c.DNSPollIntervalMs,
 		DNSMaxPollIntervalMs: c.DNSMaxPollIntervalMs,
+		UTLS:                 c.UTLS,
 		SmartPoolEnabled:     true,
 		SmartPoolMode:        effectiveSmartPoolMode(c.SmartPool),
 		SmartPoolResolvers:   c.effectiveSmartPoolResolvers(),

@@ -29,7 +29,7 @@ to keep the existing Go/JNI integration contract stable.
   always-on Smart Resolver Pool is the single source of truth for DNS query
   distribution (per-query balancing, AIMD capacity learning, rate-limit
   backoff, background probing, duplication/first-answer-wins, protected
-  long-lived UDP sockets per resolver). Legacy preferred-resolver and
+  long-lived UDP/DoT/DoH transports per resolver). Legacy preferred-resolver and
   sequential fallback paths are permanently disabled.
 * Exposes a **local SOCKS5 balancer on `127.0.0.1:10808`** (TCP CONNECT + UDP
   ASSOCIATE) used by hev-socks5-tunnel. Optional **Hotshare** can bind the
@@ -92,8 +92,8 @@ SSH `direct-tcpip` channel → internet.
 Traffic path for UDP: app → TUN → hev → SOCKS5 UDP ASSOCIATE → pinned clone →
 udpgw frame over SSH `direct-tcpip 127.0.0.1:7300` → internet.
 
-All Go sockets (resolver UDP sockets and diagnostics) are protected through
-`VpnService.protect(fd)` so they never re-enter the tunnel.
+All Go sockets (resolver UDP sockets, DoT/DoH TLS sockets, diagnostics) are
+protected through `VpnService.protect(fd)` so they never re-enter the tunnel.
 The app package itself is excluded from the VPN, so resolver host-name lookups
 also stay outside the TUN.
 
@@ -281,13 +281,13 @@ configured in **Settings → Smart Resolver Pool** (always on, no disable
 switch).
 
 ### Resolvers
-Reusable UDP DNS resolver list. Built-in presets are Google and GLO 1-4; custom
-UDP endpoints can also be added. Enable/disable, edit or delete entries;
-deletions are removed from profile/clone assignments. Enabled entries seed the
-shared Smart Pool; profile/clone assignments select the per-clone candidate
-list. All resolver sockets are long-lived protected UDP sockets managed by the
-pool, and background pool probes are the single resolver health system. DoT/DoH
-are future work; only UDP is accepted.
+Reusable UDP, DoT and DoH resolver list. Built-in presets include Google and
+GLO 1-4 UDP plus Cloudflare DoT and DoH; custom endpoints can also be added.
+Enable/disable, edit or delete entries; deletions are removed from
+profile/clone assignments. Enabled entries seed the shared Smart Pool;
+profile/clone assignments select the per-clone candidate list. All resolver
+transports (UDP socket, DoT TLS stream, DoH HTTPS) are long-lived protected
+pool targets, and background pool probes are the single resolver health system.
 
 ### Split tunneling
 Three modes: **All apps**, **Bypass selected apps**, **Only selected apps**.
@@ -369,8 +369,9 @@ closes the task while the foreground VPN continues if connected.
 ### Settings
 Theme (system/light/dark), clone load-balancing strategy, MTU, SOCKS port,
 health probe interval and target, VPN DNS1/DNS2, mapped DNS (default on), IPv6
-routing (default off), UDPGW toggle/port, sticky UDP, max connections, log
-level, automatic reconnect, battery helpers, profile export/import, reset
+routing (default off), UDPGW toggle/port, sticky UDP, DoH/DoT TLS camouflage
+(uTLS or standard Go TLS), max connections, log level, automatic reconnect,
+battery helpers, profile export/import, reset
 traffic, live logs, **Hotshare**
 (LAN SOCKS5 toggle + optional auth), **Smart Resolver Pool** (always-on mode,
 strategy, per-resolver in-flight cap, duplication, initial/min/max capacity,
@@ -393,11 +394,13 @@ because they are applied when a new DNS/SSH session is built.
 * **dnstt** is the original bamsoftware implementation, vendored from release
   `20260501` under `go/upstream/dnstt` and adapted into `go/core/dnsttclient`.
   Each clone builds its tunnel over the Smart Pool transport: one protected
-  long-lived UDP socket per candidate resolver, per-query planning by the pool,
-  duplicate shadowing, and outcome feedback. A fresh KCP/smux/Noise session
-  with a new ClientID is built on connect. Queries are TXT records, the MTU is
-  derived from the tunnel domain, and `OpenStream()` is the SSH transport.
-  DoH and DoT transports are not included (future work); only UDP is supported.
+  long-lived transport per candidate resolver (UDP socket, DoT TLS stream or
+  DoH HTTPS transport), per-query planning by the pool, duplicate shadowing,
+  and outcome feedback. A fresh KCP/smux/Noise session with a new ClientID is
+  built on connect. Queries are TXT records, the MTU is derived from the tunnel
+  domain, and `OpenStream()` is the SSH transport. DoH/DoT use the upstream
+  uTLS fingerprint distribution by default; Settings can switch to standard Go
+  TLS for debugging.
 * **SSH** uses `golang.org/x/crypto/ssh` with password and/or private-key auth.
   Channels are opened per SOCKS connection; a single SSH transport is shared by
   all channels of that clone, and a dead transport is recycled without touching

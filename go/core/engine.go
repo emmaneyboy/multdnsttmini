@@ -14,9 +14,9 @@ import (
 )
 
 // SocketProtector is implemented on the Kotlin side by the VpnService. Every
-// outbound socket created by the engine (resolver UDP sockets, diagnostics)
-// is passed through it so that tunnel traffic never loops back into the TUN
-// device.
+// outbound socket created by the engine (resolver UDP sockets, DoT/DoH TLS
+// sockets, diagnostics) is passed through it so that tunnel traffic never
+// loops back into the TUN device.
 type SocketProtector interface {
 	Protect(fd int32) bool
 }

@@ -305,6 +305,8 @@ func classifyProbeFailure(err error) (event, classification string) {
 		strings.Contains(text, "resolver address") ||
 		strings.Contains(text, "lookup ") ||
 		strings.Contains(text, "no such host") ||
+		strings.Contains(text, "doh ") ||
+		strings.Contains(text, "dot ") ||
 		strings.Contains(text, "udp resolver") ||
 		(strings.Contains(text, "dial udp") && strings.Contains(text, "dns")):
 		return "dns_transport_failure", "dns_transport_failure"
@@ -344,6 +346,8 @@ func classifyConnectError(err error) string {
 		strings.Contains(text, "lookup ") ||
 		strings.Contains(text, "no such host") ||
 		strings.Contains(text, "no addresses for") ||
+		strings.Contains(text, "doh ") ||
+		strings.Contains(text, "dot ") ||
 		strings.Contains(text, "udp resolver") ||
 		strings.Contains(text, "dial udp"):
 		if timeout {

@@ -49,7 +49,8 @@ var base32Encoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 //
 // DNSPacketConn does not handle the mechanics of actually sending and receiving
 // encoded DNS messages. That is rather the responsibility of some other
-// net.PacketConn, which is provided to NewDNSPacketConn.
+// net.PacketConn such as net.UDPConn, HTTPPacketConn, or TLSPacketConn, one of
+// which must be provided to NewDNSPacketConn.
 //
 // We don't have a need to match up a query and a response by ID. Queries and
 // responses are vehicles for carrying data and for our purposes don't need to
@@ -114,7 +115,7 @@ func NewDNSPacketConn(transport net.PacketConn, addr net.Addr, domain dns.Name, 
 	return c
 }
 
-// Close stops both loops and closes the underlying UDP transport.
+// Close stops both loops and closes the underlying UDP/DoT/DoH transport.
 func (c *DNSPacketConn) Close() error {
 	c.closeOnce.Do(func() {
 		_ = c.QueuePacketConn.Close()

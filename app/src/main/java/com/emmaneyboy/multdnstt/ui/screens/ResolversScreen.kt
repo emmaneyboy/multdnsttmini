@@ -83,7 +83,7 @@ fun ResolversScreen(vm: MainViewModel) {
         item {
             SectionCard(
                 title = "Reusable resolver list",
-                subtitle = "Enabled resolvers seed the shared Smart Pool; profile/clone assignments choose per-clone candidates. Background pool probes track health.",
+                subtitle = "Enabled UDP, DoT and DoH resolvers seed the shared Smart Pool; profile/clone assignments choose per-clone candidates. Background pool probes track health.",
             ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

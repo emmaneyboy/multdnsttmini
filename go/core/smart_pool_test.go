@@ -95,10 +95,16 @@ func TestSmartPoolConfigDefaultsNormalizationAndFingerprint(t *testing.T) {
 		t.Fatal("unexpected smart pool mode normalization")
 	}
 
-	for _, typ := range []string{"dot", "doh"} {
+	for _, typ := range []string{"udp", "dot", "doh"} {
+		raw := `{"resolvers":[{"id":"g1","name":"g1","type":"` + typ + `","address":"1.1.1.1"}],"clones":[]}`
+		if _, err := parseConfig(raw); err != nil {
+			t.Errorf("parseConfig rejected supported top-level resolver type %q: %v", typ, err)
+		}
+	}
+	for _, typ := range []string{"tcp", "https2"} {
 		raw := `{"resolvers":[{"id":"g1","name":"g1","type":"` + typ + `","address":"1.1.1.1"}],"clones":[]}`
 		if _, err := parseConfig(raw); err == nil {
-			t.Errorf("parseConfig accepted top-level resolver type %q", typ)
+			t.Errorf("parseConfig accepted unsupported top-level resolver type %q", typ)
 		}
 	}
 

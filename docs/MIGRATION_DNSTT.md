@@ -1,8 +1,8 @@
 # Migration to original dnstt (bamsoftware)
 
-> Historical implementation note. The current app engine supports UDP DNS
-> resolvers only. DoH, DoT and uTLS support described below was later removed;
-> see the README and architecture guide for current behavior.
+> Current support: **UDP, DoH and DoT** resolver transports are implemented in
+> `go/core/dnsttclient` (including uTLS camouflage) and scheduled by the
+> Smart Resolver Pool.
 
 ## 1. Goal
 
@@ -58,6 +58,11 @@ go/
       doc.go                   # provenance + change list
       client.go                # exported Dial/OpenStream/Close API
       dns.go                   # upstream DNSPacketConn + lifecycle
+      pool.go                  # Smart Pool per-query UDP/DoT/DoH multiplexer
+      http.go                  # upstream DoH transport + lifecycle
+      tls.go                   # upstream DoT transport + lifecycle
+      utls.go                  # upstream uTLS camouflage + protected dialer
+      weightedlist.go          # upstream -utls distribution parser
       log.go                   # bridge into the app log ring
     clone.go                   # uses dnsttclient.Dial/OpenStream
     config.go                  # removed vaydns-only knobs, added utls
@@ -77,9 +82,10 @@ Key points:
   UDP DNS sockets never loop into the TUN. The Android caller leaves the
   optional custom resolver nil because the app package is excluded from the
   VPN; host-name lookups therefore use Android's system resolver.
-- `Tunnel.Close` closes smux, KCP and the UDP resolver transport.
-- DoH, DoT and uTLS files were removed from the app engine; only UDP DNS is
-  accepted by engine configuration.
+- `Tunnel.Close` closes smux, KCP and the resolver transports; HTTP/DoT sender
+  loops exit on close instead of leaking goroutines across reconnects.
+- UDP, DoT and DoH targets are all accepted by engine configuration and
+  scheduled through the Smart Pool `poolPacketConn`.
 - Transport logs are forwarded to the in-app log ring with the clone scope.
 
 ### Kotlin
@@ -87,8 +93,11 @@ Key points:
 - `AppSettings` drops `dnsCompat`, `recordType`, `maxQnameLen` and
   `maxNumLabels` (vaydns-only). Old persisted JSON is still accepted because
   `Json { ignoreUnknownKeys = true }`.
-- Resolver presets are limited to Google and GLO 1-4; saved DoH/DoT resolvers
-  from older app versions are discarded during state loading.
+- New `utls` setting: `default` (upstream uTLS fingerprint distribution) or
+  `none` (standard Go TLS).
+- Settings → Tunnel shows a **TLS fingerprint (DoH/DoT)** choice; Resolver
+  presets include Cloudflare DoT/DoH plus the Google/GLO UDP presets, and
+  saved resolver entries keep UDP/DoT/DoH types during loading.
 - The keep-alive interval is relabelled **Health probe interval** and drives the
   clone's direct-tcpip probe ticker (minimum 10 s). It no longer controls a
   vaydns tunnel keep-alive, because original dnstt polls automatically.

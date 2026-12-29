@@ -73,7 +73,7 @@ class AppRepository(context: Context) {
                     LogRepository.local(
                         "warn",
                         "config",
-                        "Removed $removedResolverCount unsupported or retired resolver(s); UDP presets are Google and GLO 1-4.",
+                        "Removed $removedResolverCount unsupported or retired resolver(s); supported protocols are UDP, DoT and DoH.",
                     )
                 }
             }
@@ -108,7 +108,9 @@ class AppRepository(context: Context) {
     }
 
     private fun normalizeResolvers(state: AppState): AppState {
-        val resolvers = state.resolvers.filter { it.isSupportedResolver() }.map { it.copy(type = "udp") }
+        val resolvers = state.resolvers
+            .filter { it.isSupportedResolver() }
+            .map { it.copy(type = it.type.lowercase().ifBlank { "udp" }) }
         val resolverIds = resolvers.mapTo(mutableSetOf()) { it.id }
         return state.copy(
             resolvers = resolvers.ifEmpty { defaultResolvers() },

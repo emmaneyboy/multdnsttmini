@@ -20,25 +20,27 @@ replace www.bamsoftware.com/git/dnstt.git => ./upstream/dnstt
 
 The original dnstt client is a `main` package (`dnstt-client/*.go`), so it
 cannot be imported as a library. To use the original protocol inside the Android
-process, multdnstt adapts the UDP DNS client transport into
-`go/core/dnsttclient` and vendors the importable `dns`, `noise` and `turbotunnel`
-packages here. The app engine intentionally does not include the upstream DoH
-or DoT transports.
+process, multdnstt copies the client transport code into
+`go/core/dnsttclient` (with package name, Smart Pool multiplexing and lifecycle
+changes) and vendors the importable `dns`, `noise` and `turbotunnel` packages
+here. Upstream DoH, DoT and uTLS transports are included and scheduled through
+the Smart Pool.
 
 ## Local modifications
 
 Only one additive change has been made to this directory:
 
 - `turbotunnel/queuepacketconn.go`: added `QueuePacketConn.Closed()` so the
-  Android client can stop its UDP sender loops on reconnect instead of
+  Android client can stop its HTTP/DoT sender loops on reconnect instead of
   leaking goroutines.
 
 Everything else is byte-for-byte upstream. The protocol, message formats,
 padding, polling behaviour and crypto are unchanged.
 
 The vendored `go.mod` intentionally keeps upstream's original dependency
-requirements. The main `go/go.mod` uses KCP 5.6.61, smux 1.5.50 and noise 1.1.0
-for the actual UDP-only app build.
+requirements. The main `go/go.mod` requires newer, API-compatible versions
+(uTLS 1.8.2, KCP 5.6.61, smux 1.5.50, noise 1.1.0) and Go's minimal version
+selection picks those for the actual build.
 
 ## Updating
 
@@ -46,6 +48,7 @@ for the actual UDP-only app build.
 2. Replace `dns/dns.go`, `noise/noise.go`, `turbotunnel/*.go`, `go.mod`,
    `COPYING`, `README` and `CHANGELOG`.
 3. Re-apply the `Closed()` addition.
-4. Update the UDP transport adaptation in `go/core/dnsttclient` and preserve
-   the app engine's UDP-only resolver support.
+4. Re-copy `dnstt-client/{dns,http,tls,utls,weightedlist}.go` into
+   `go/core/dnsttclient` and re-apply the multdnstt lifecycle and Smart Pool
+   modifications described in `go/core/dnsttclient/doc.go` and `pool.go`.
 5. Let GitHub Actions run `go mod tidy`, `go test ./...` and `gomobile bind`.
