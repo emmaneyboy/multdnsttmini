@@ -165,7 +165,7 @@ jobs:
             export "CC_${ENV_UNDER}=${LINKER}"
             export "AR_${ENV_UNDER}=${TOOLCHAIN}/llvm-ar"
             export "RANLIB_${ENV_UNDER}=${TOOLCHAIN}/llvm-ranlib"
-            cargo build --release --locked --target "$TARGET" -p multdnstt-core
+            cargo rustc --release --locked --target "$TARGET" -p multdnstt-core --lib --crate-type cdylib
             mkdir -p "app/src/main/jniLibs/${ABI}"
             cp "target/${TARGET}/release/libmultdnstt_core.so" \
               "app/src/main/jniLibs/${ABI}/libmultdnstt_core.so"

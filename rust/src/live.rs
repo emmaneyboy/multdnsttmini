@@ -123,7 +123,10 @@ pub async fn connect(engine: &Arc<EngineInner>, clone: &Arc<Clone>) -> Result<Li
     let (smux, stream) = crate::smux::client(noise, cfg.recv_buffer_bytes() as usize)
         .await
         .map_err(|e| format!("open dnstt stream: {e}"))?;
-    let ssh_cfg = Arc::new(russh::client::Config::default());
+    // The default banner ("SSH-2.0-russh_x.y") identifies this app in server logs.
+    let mut ssh_cfg = russh::client::Config::default();
+    ssh_cfg.client_id = russh::SshId::Standard("SSH-2.0-OpenSSH_9.6".into());
+    let ssh_cfg = Arc::new(ssh_cfg);
     let mut ssh = russh::client::connect_stream(ssh_cfg, stream, ClientHandler).await.map_err(|e| format!("ssh handshake: {e}"))?;
     let user = ccfg.ssh_user.trim().to_string();
     let mut authed = false;
