@@ -161,9 +161,9 @@ jobs:
             SO="app/src/main/jniLibs/${ABI}/libmultdnstt_core.so"
             test -s "$SO"
             file "$SO"
-            "$NM" -D "$SO" | grep -q 'Java_com_emmaneyboy_multdnstt_engine_RustNative_nativeNewEngine'
-            "$NM" -D "$SO" | grep -q 'Java_com_emmaneyboy_multdnstt_engine_RustNative_nativeStart'
-            "$NM" -D "$SO" | grep -q 'Java_com_emmaneyboy_multdnstt_engine_RustNative_nativeSnapshot'
+            "$NM" -D "$SO" | grep -F 'Java_com_emmaneyboy_multdnstt_engine_RustNative_nativeNewEngine' >/dev/null
+            "$NM" -D "$SO" | grep -F 'Java_com_emmaneyboy_multdnstt_engine_RustNative_nativeStart' >/dev/null
+            "$NM" -D "$SO" | grep -F 'Java_com_emmaneyboy_multdnstt_engine_RustNative_nativeSnapshot' >/dev/null
           done
           echo "Rust JNI libraries verified for all ABIs."
 
