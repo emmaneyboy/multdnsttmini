@@ -1,0 +1,1 @@
+# Legacy directory. Rust JNI libraries are staged in app/src/main/jniLibs by CI.

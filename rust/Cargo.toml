@@ -1,0 +1,27 @@
+[package]
+name = "multdnstt-core"
+version = "1.0.0"
+edition = "2021"
+description = "Rust port of the MultDnstt Mini Go core"
+license = "MIT"
+
+[lib]
+name = "multdnstt_core"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+hex = "0.4"
+jni = "0.21"
+ipnet = "2.11"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+data-encoding = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
+kcp = "0.6"
+smux = "0.2"
+snow = { version = "0.9", features = ["risky-raw-split"] }
+russh = { version = "0.67", default-features = false, features = ["ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "hash-sha1"] }
