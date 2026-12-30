@@ -88,7 +88,7 @@ impl russh::client::Handler for ClientHandler {
 pub struct LiveSession {
     pub clone: Arc<Clone>,
     ssh: russh::client::Handle<ClientHandler>,
-    smux: smux::Session,
+    smux: crate::smux::Session,
 }
 
 impl LiveSession {
@@ -102,8 +102,8 @@ impl LiveSession {
     pub fn is_closed(&self) -> bool { self.ssh.is_closed() || self.smux.is_closed() }
 
     pub async fn close(&self) {
-        let _ = self.smux.close().await;
         self.ssh.disconnect(russh::Disconnect::ByApplication, "", "en").await.ok();
+        self.smux.close();
         self.clone.close_live_session();
     }
 }
@@ -120,21 +120,21 @@ pub async fn connect(engine: &Arc<EngineInner>, clone: &Arc<Clone>) -> Result<Li
     dns.spawn_sender(kcp_dns_rx);
     let kcp = KcpStream::new(dns_in, kcp_dns_tx, mtu, cfg.kcp_no_delay, cfg.send_buffer_bytes() as usize, cfg.recv_buffer_bytes() as usize);
     let noise = noise_client(kcp, &ccfg.public_key).await.map_err(|e| format!("noise handshake: {e}"))?;
-    let mut smux_cfg = smux::Config::default();
-    smux_cfg.version = 2;
-    smux_cfg.enable_keep_alive = true;
-    smux_cfg.keep_alive_interval = Duration::from_secs(30);
-    smux_cfg.keep_alive_timeout = Duration::from_secs(120);
-    let smux = smux::Session::client(noise, smux_cfg).await.map_err(|e| format!("smux session: {e}"))?;
-    let stream = smux.open_stream().await.map_err(|e| format!("open dnstt stream: {e}"))?;
+    let (smux, stream) = crate::smux::client(noise, cfg.recv_buffer_bytes() as usize)
+        .await
+        .map_err(|e| format!("open dnstt stream: {e}"))?;
     let ssh_cfg = Arc::new(russh::client::Config::default());
     let mut ssh = russh::client::connect_stream(ssh_cfg, stream, ClientHandler).await.map_err(|e| format!("ssh handshake: {e}"))?;
     let user = ccfg.ssh_user.trim().to_string();
     let mut authed = false;
     if !ccfg.ssh_private_key.trim().is_empty() {
-        match russh::keys::PrivateKey::from_openssh(&ccfg.ssh_private_key) {
+        // Accepts OpenSSH and PEM (PKCS#1 / PKCS#8) keys.
+        match russh::keys::decode_secret_key(ccfg.ssh_private_key.trim(), None) {
             Ok(key) => {
-                let key = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), None);
+                // RSA keys must be signed with SHA-2: OpenSSH 8.8+ rejects ssh-rsa (SHA-1).
+                // The hash is ignored for other key types.
+                let hash = ssh.best_supported_rsa_hash().await.ok().flatten().unwrap_or(Some(russh::keys::HashAlg::Sha256));
+                let key = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash);
                 match ssh.authenticate_publickey(user.clone(), key).await {
                     Ok(russh::client::AuthResult::Success) => authed = true,
                     Ok(_) => {}

@@ -178,20 +178,9 @@ async fn mock_dnstt_server(dns: Arc<UdpSocket>, domain: String, noise_private: V
             let ssh_cfg = Arc::clone(&ssh_keys);
             tokio::spawn(async move {
                 let Ok(noise) = noise_server(kcp, &priv_key).await else { return };
-                let mut sc = smux::Config::default();
-                sc.version = 2;
-                sc.enable_keep_alive = true;
-                sc.keep_alive_interval = Duration::from_secs(30);
-                sc.keep_alive_timeout = Duration::from_secs(120);
-                let Ok(smux) = smux::Session::server(noise, sc).await else { return };
-                loop {
-                    let Ok(stream) = smux.accept_stream().await else { break };
-                    let cfg = Arc::clone(&ssh_cfg);
-                    tokio::spawn(async move {
-                        if let Ok(running) = russh::server::run_stream(cfg, stream, MockSsh).await {
-                            let _ = running.await;
-                        }
-                    });
+                let Ok((_session, stream)) = multdnstt_core::smux::server(noise, 1024 * 1024).await else { return };
+                if let Ok(running) = russh::server::run_stream(ssh_cfg, stream, MockSsh).await {
+                    let _ = running.await;
                 }
             });
             stack = Some((in_tx, out_rx, cid.clone()));

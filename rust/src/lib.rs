@@ -11,6 +11,7 @@ pub mod ping;
 pub mod reconnect;
 pub mod resolvers;
 pub mod smart_pool;
+pub mod smux;
 pub mod socks;
 pub mod stats;
 pub mod transport;
