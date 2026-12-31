@@ -1,105 +1,186 @@
 package com.emmaneyboy.multdnstt.ui.theme
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.Shapes
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
-import android.os.Build
 import com.emmaneyboy.multdnstt.data.model.ThemeMode
 
-val Teal = Color(0xFF087F8C)
-val TealDeep = Color(0xFF006A70)
-val Mint = Color(0xFFB7ECE9)
-val Ink = Color(0xFF10171A)
-val Graphite = Color(0xFF182126)
-
-private val LightColors = lightColorScheme(
-    primary = TealDeep,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFB7ECE9),
-    onPrimaryContainer = Color(0xFF002022),
-    secondary = Color(0xFF4A6264),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFCEE8E7),
-    onSecondaryContainer = Color(0xFF062021),
-    tertiary = Color(0xFF825500),
-    onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFFFE0A6),
-    onTertiaryContainer = Color(0xFF2A1A00),
-    surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color.White,
-    surfaceContainer = Color.White,
-    surfaceContainerHigh = Color(0xFFF0F4F5),
-    surfaceContainerHighest = Color(0xFFE8EEF0),
-    background = Color(0xFFF5F7F8),
-    onBackground = Color(0xFF171D20),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF171D20),
-    surfaceVariant = Color(0xFFE8EEF0),
-    onSurfaceVariant = Color(0xFF414B4E),
-    outline = Color(0xFF707A7D),
-    outlineVariant = Color(0xFFDCE3E5),
-    error = Color(0xFFB3261E),
-    onError = Color.White,
-    errorContainer = Color(0xFFF9DEDC),
-    onErrorContainer = Color(0xFF410E0B),
-    inverseSurface = Color(0xFF2C3336),
-    inverseOnSurface = Color(0xFFECF1F2),
+/**
+ * Design tokens for the cockpit-style UI. Mirrors the palette of the
+ * MultDnstt Mini Android demo (deep teal accent, layered dark surfaces, and
+ * soft semantic colours for health states).
+ */
+@Immutable
+data class AppPalette(
+    val isDark: Boolean,
+    val bg: Color,
+    val pane: Color,
+    val surface: Color,
+    val surface2: Color,
+    val surface3: Color,
+    val border: Color,
+    val border2: Color,
+    val text: Color,
+    val muted: Color,
+    val faint: Color,
+    val accent: Color,
+    val accentHi: Color,
+    val accentSoft: Color,
+    val onAccent: Color,
+    val green: Color,
+    val greenSoft: Color,
+    val amber: Color,
+    val amberSoft: Color,
+    val red: Color,
+    val redSoft: Color,
+    val blue: Color,
+    val blueSoft: Color,
 )
 
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFF6DD8D1),
-    onPrimary = Color(0xFF003739),
-    primaryContainer = Color(0xFF004F52),
-    onPrimaryContainer = Color(0xFFB7ECE9),
-    secondary = Color(0xFFAECAC8),
-    onSecondary = Color(0xFF193536),
-    secondaryContainer = Color(0xFF304C4D),
-    onSecondaryContainer = Color(0xFFCEE8E7),
-    tertiary = Color(0xFFEAC17D),
-    onTertiary = Color(0xFF422C00),
-    tertiaryContainer = Color(0xFF634700),
-    onTertiaryContainer = Color(0xFFFFE0A6),
-    surfaceContainerLowest = Ink,
-    surfaceContainerLow = Graphite,
-    surfaceContainer = Graphite,
-    surfaceContainerHigh = Color(0xFF202B30),
-    surfaceContainerHighest = Color(0xFF273339),
-    background = Ink,
-    onBackground = Color(0xFFE0E7E8),
-    surface = Graphite,
-    onSurface = Color(0xFFE0E7E8),
-    surfaceVariant = Color(0xFF273339),
-    onSurfaceVariant = Color(0xFFBAC6C8),
-    outline = Color(0xFF849195),
-    outlineVariant = Color(0xFF303D42),
-    error = Color(0xFFF2B8B5),
-    onError = Color(0xFF601410),
-    errorContainer = Color(0xFF8C1D18),
-    onErrorContainer = Color(0xFFF9DEDC),
-    inverseSurface = Color(0xFFE0E7E8),
-    inverseOnSurface = Color(0xFF171D20),
+private val DarkPalette = AppPalette(
+    isDark = true,
+    bg = Color(0xFF0D1214),
+    pane = Color(0xFF11181B),
+    surface = Color(0xFF151D20),
+    surface2 = Color(0xFF1A2428),
+    surface3 = Color(0xFF202C31),
+    border = Color(0x13FFFFFF),
+    border2 = Color(0x24FFFFFF),
+    text = Color(0xFFE9F0F2),
+    muted = Color(0xFF93A3A9),
+    faint = Color(0xFF6B7B81),
+    accent = Color(0xFF0E8A95),
+    accentHi = Color(0xFF35C2C8),
+    accentSoft = Color(0x2435C2C8),
+    onAccent = Color(0xFFFFFFFF),
+    green = Color(0xFF45C486),
+    greenSoft = Color(0x2445C486),
+    amber = Color(0xFFE3A640),
+    amberSoft = Color(0x24E3A640),
+    red = Color(0xFFEC6A62),
+    redSoft = Color(0x24EC6A62),
+    blue = Color(0xFF62AEF5),
+    blueSoft = Color(0x2462AEF5),
+)
+
+private val LightPalette = AppPalette(
+    isDark = false,
+    bg = Color(0xFFF2F5F6),
+    pane = Color(0xFFE9EEF0),
+    surface = Color(0xFFFFFFFF),
+    surface2 = Color(0xFFF4F7F8),
+    surface3 = Color(0xFFE7EDEF),
+    border = Color(0x170A1E23),
+    border2 = Color(0x290A1E23),
+    text = Color(0xFF142023),
+    muted = Color(0xFF586A70),
+    faint = Color(0xFF7B8B91),
+    accent = Color(0xFF087E8C),
+    accentHi = Color(0xFF087E8C),
+    accentSoft = Color(0x1C087E8C),
+    onAccent = Color(0xFFFFFFFF),
+    green = Color(0xFF168A52),
+    greenSoft = Color(0x1C168A52),
+    amber = Color(0xFFA86A05),
+    amberSoft = Color(0x1FA86A05),
+    red = Color(0xFFC33A33),
+    redSoft = Color(0x1CC33A33),
+    blue = Color(0xFF1F6FC4),
+    blueSoft = Color(0x1C1F6FC4),
+)
+
+val LocalPalette = staticCompositionLocalOf { DarkPalette }
+
+private fun darkScheme(p: AppPalette) = darkColorScheme(
+    primary = p.accent,
+    onPrimary = p.onAccent,
+    primaryContainer = Color(0xFF123B40),
+    onPrimaryContainer = p.accentHi,
+    secondary = p.blue,
+    onSecondary = Color(0xFF072033),
+    secondaryContainer = Color(0xFF1A3247),
+    onSecondaryContainer = p.blue,
+    tertiary = p.amber,
+    onTertiary = Color(0xFF2A1C02),
+    tertiaryContainer = Color(0xFF3A2C12),
+    onTertiaryContainer = Color(0xFFF0C987),
+    error = p.red,
+    onError = Color(0xFF2B0C0A),
+    errorContainer = Color(0xFF3A1A18),
+    onErrorContainer = Color(0xFFFFB4AE),
+    background = p.bg,
+    onBackground = p.text,
+    surface = p.surface,
+    onSurface = p.text,
+    surfaceVariant = p.surface2,
+    onSurfaceVariant = p.muted,
+    outline = p.faint,
+    outlineVariant = p.border,
+    surfaceContainerLowest = p.bg,
+    surfaceContainerLow = p.surface,
+    surfaceContainer = p.surface,
+    surfaceContainerHigh = p.surface2,
+    surfaceContainerHighest = p.surface3,
+    inverseSurface = p.text,
+    inverseOnSurface = p.bg,
+)
+
+private fun lightScheme(p: AppPalette) = lightColorScheme(
+    primary = p.accent,
+    onPrimary = p.onAccent,
+    primaryContainer = Color(0xFFD5ECEE),
+    onPrimaryContainer = p.accentHi,
+    secondary = p.blue,
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFDCEAF9),
+    onSecondaryContainer = p.blue,
+    tertiary = p.amber,
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFF6E5C8),
+    onTertiaryContainer = p.amber,
+    error = p.red,
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFF6DAD8),
+    onErrorContainer = p.red,
+    background = p.bg,
+    onBackground = p.text,
+    surface = p.surface,
+    onSurface = p.text,
+    surfaceVariant = p.surface2,
+    onSurfaceVariant = p.muted,
+    outline = p.faint,
+    outlineVariant = p.border,
+    surfaceContainerLowest = p.surface,
+    surfaceContainerLow = p.surface,
+    surfaceContainer = p.surface,
+    surfaceContainerHigh = p.surface2,
+    surfaceContainerHighest = p.surface3,
+    inverseSurface = p.text,
+    inverseOnSurface = p.surface,
 )
 
 private val AppTypography = Typography().let {
     it.copy(
-        headlineSmall = it.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
-        headlineMedium = it.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
-        titleLarge = it.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-        titleMedium = it.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-        titleSmall = it.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+        headlineSmall = it.headlineSmall.copy(fontWeight = FontWeight.Bold),
+        headlineMedium = it.headlineMedium.copy(fontWeight = FontWeight.Bold),
+        titleLarge = it.titleLarge.copy(fontWeight = FontWeight.Bold),
+        titleMedium = it.titleMedium.copy(fontWeight = FontWeight.Bold),
+        titleSmall = it.titleSmall.copy(fontWeight = FontWeight.Bold),
     )
 }
 
@@ -116,23 +197,23 @@ fun MultDnsttTheme(mode: String, content: @Composable () -> Unit) {
         ThemeMode.LIGHT -> false
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
+    val palette = if (dark) DarkPalette else LightPalette
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
             val activity = view.context as? android.app.Activity ?: return@SideEffect
-            WindowCompat.getInsetsController(activity.window, view).isAppearanceLightStatusBars = !dark
+            val controller = WindowCompat.getInsetsController(activity.window, view)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
         }
     }
-    val scheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        if (dark) dynamicDarkColorScheme(view.context) else dynamicLightColorScheme(view.context)
-    } else {
-        if (dark) DarkColors else LightColors
-    }
 
-    MaterialTheme(
-        colorScheme = scheme,
-        typography = AppTypography,
-        shapes = AppShapes,
-        content = content,
-    )
+    CompositionLocalProvider(LocalPalette provides palette) {
+        MaterialTheme(
+            colorScheme = if (dark) darkScheme(palette) else lightScheme(palette),
+            typography = AppTypography,
+            shapes = AppShapes,
+            content = content,
+        )
+    }
 }

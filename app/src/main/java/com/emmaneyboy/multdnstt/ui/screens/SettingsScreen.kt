@@ -1,6 +1,8 @@
 package com.emmaneyboy.multdnstt.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,11 +14,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.BuildConfig
 import com.emmaneyboy.multdnstt.data.model.AppSettings
@@ -38,17 +38,23 @@ import com.emmaneyboy.multdnstt.data.model.Strategy
 import com.emmaneyboy.multdnstt.data.model.ThemeMode
 import com.emmaneyboy.multdnstt.data.model.TransportPreset
 import com.emmaneyboy.multdnstt.ui.MainViewModel
+import com.emmaneyboy.multdnstt.ui.components.ChoiceChips
+import com.emmaneyboy.multdnstt.ui.components.CollapsibleCard
 import com.emmaneyboy.multdnstt.ui.components.ConfirmDialog
+import com.emmaneyboy.multdnstt.ui.components.Eyebrow
+import com.emmaneyboy.multdnstt.ui.components.KeyValueRow
 import com.emmaneyboy.multdnstt.ui.components.LabeledField
 import com.emmaneyboy.multdnstt.ui.components.LabeledSwitch
 import com.emmaneyboy.multdnstt.ui.components.NumberField
-import com.emmaneyboy.multdnstt.ui.components.CollapsibleCard
-import com.emmaneyboy.multdnstt.ui.components.ChoiceChips
-import com.emmaneyboy.multdnstt.ui.components.KeyValueRow
+import com.emmaneyboy.multdnstt.ui.components.PageHeader
+import com.emmaneyboy.multdnstt.ui.components.PillButton
+import com.emmaneyboy.multdnstt.ui.components.PillKind
+import com.emmaneyboy.multdnstt.ui.theme.LocalPalette
 import com.emmaneyboy.multdnstt.util.BatteryOptimization
 
 @Composable
 fun SettingsScreen(vm: MainViewModel) {
+    val p = LocalPalette.current
     val state by vm.state.collectAsStateWithLifecycle()
     val settings = state.settings
     val context = LocalContext.current
@@ -59,7 +65,7 @@ fun SettingsScreen(vm: MainViewModel) {
     val draftDirty = draft != settings
     val dnsDirty = draft.dns1.trim() != settings.dns1 || draft.dns2.trim() != settings.dns2
     val tunnelDirty = draft.copy(dns1 = settings.dns1, dns2 = settings.dns2) != settings
-    // Shared by the Tunnel and Transport cards: both persist the same engine
+    // Shared by the Tunkt and Transport cards: both persist the same engine
     // settings, so either Apply button saves the complete transport section.
     val applyTransport: () -> Unit = {
         vm.updateSettings("Settings saved; some changes require reconnecting") { current ->
@@ -111,17 +117,26 @@ fun SettingsScreen(vm: MainViewModel) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 14.dp),
+        contentPadding = PaddingValues(top = 14.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
+            PageHeader(
+                title = "Settings",
+                subtitle = "VpnService, proxies & transport",
+            )
+        }
+
+        item {
             CollapsibleCard(title = "Appearance", initiallyExpanded = true) {
-                Text("Theme", style = MaterialTheme.typography.labelLarge)
+                Eyebrow("Theme")
                 ChoiceChips(
                     options = ThemeMode.entries.map { it.wire to it.label },
                     selected = settings.themeMode,
                     onSelect = { value -> vm.setTheme(ThemeMode.fromWire(value)) },
                 )
+                HelpText("System follows the Android dark/light setting.")
             }
         }
 
@@ -146,50 +161,46 @@ fun SettingsScreen(vm: MainViewModel) {
                         modifier = Modifier.weight(1f),
                     )
                 }
-                Text(
+                HelpText(
                     "Mapped DNS (default) answers queries locally and lets the server resolve names, so the " +
                         "UDP gateway is not needed for name resolution. With mapped DNS off, queries go to " +
                         "DNS1/DNS2 through the tunnel and require a working UDP gateway. Reconnect after applying.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Button(
-                    enabled = dnsDirty,
+                PillButton(
+                    text = "Apply DNS",
                     onClick = {
                         vm.updateSettings("DNS settings saved; reconnect to apply") { current ->
                             current.copy(dns1 = draft.dns1.trim(), dns2 = draft.dns2.trim())
                         }
                     },
-                ) { Text("Apply DNS") }
+                    kind = PillKind.PRIMARY,
+                    enabled = dnsDirty,
+                    height = 40.dp,
+                )
             }
         }
 
         item {
             CollapsibleCard(title = "Load balancing", subtitle = "Applies live without restarting unchanged clones.") {
-                Text("Strategy", style = MaterialTheme.typography.labelLarge)
+                Eyebrow("Strategy")
                 ChoiceChips(
                     options = Strategy.entries.map { it.wire to it.label },
                     selected = settings.strategy,
                     onSelect = { value -> vm.setStrategy(Strategy.fromWire(value)) },
                 )
-                Text(
-                    Strategy.fromWire(settings.strategy).description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HorizontalDivider()
-                Text("Failure sensitivity", style = MaterialTheme.typography.labelLarge)
+                HelpText(Strategy.fromWire(settings.strategy).description)
+                HorizontalDivider(color = p.border)
+                Eyebrow("Failure sensitivity")
                 ChoiceChips(
                     options = BalancerProfile.entries.map { it.wire to it.label },
                     selected = settings.balancerProfile,
                     onSelect = { value -> vm.setBalancerProfile(BalancerProfile.fromWire(value)) },
                 )
-                Text(
-                    BalancerProfile.fromWire(settings.balancerProfile).description + ". Used by Adaptive and Power of two.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                HelpText(
+                    BalancerProfile.fromWire(settings.balancerProfile).description +
+                        ". Used by Adaptive and Power of two.",
                 )
-                HorizontalDivider()
+                HorizontalDivider(color = p.border)
                 LabeledSwitch(
                     title = "Capacity-aware scoring (experimental)",
                     subtitle = "Adaptive and Power of two prefer clones with the highest observed speed and spare " +
@@ -198,17 +209,16 @@ fun SettingsScreen(vm: MainViewModel) {
                     checked = settings.capacityAwareBalancing,
                     onCheckedChange = { vm.setCapacityAwareBalancing(it) },
                 )
-                HorizontalDivider()
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
-                    OutlinedButton(
-                        enabled = draftDirty,
-                        onClick = {
-                            draft = settings
-                            vm.notifyActionCompleted("Unsaved settings discarded")
-                        },
-                    ) { Text("Discard") }
-                }
+                HorizontalDivider(color = p.border)
+                SettingsActions(
+                    applyEnabled = tunnelDirty,
+                    onApply = applyTransport,
+                    discardEnabled = draftDirty,
+                    onDiscard = {
+                        draft = settings
+                        vm.notifyActionCompleted("Unsaved settings discarded")
+                    },
+                )
             }
         }
 
@@ -218,13 +228,11 @@ fun SettingsScreen(vm: MainViewModel) {
                 subtitle = "Smart Pool Only: every DNS query is planned by the pool. It cannot be disabled or bypassed.",
                 initiallyExpanded = true,
             ) {
-                Text(
+                HelpText(
                     "Smart Pool is always on in this build. Legacy preferred-resolver, sequential fallback and " +
                         "quick probe-on-connect paths have been removed; DoT/DoH remain future work (UDP only).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text("Pool mode", style = MaterialTheme.typography.labelLarge)
+                Eyebrow("Pool mode")
                 ChoiceChips(
                     options = SmartPoolMode.entries.map { it.wire to it.label },
                     selected = SmartPoolMode.fromWire(draft.smartPool.mode).wire,
@@ -234,12 +242,8 @@ fun SettingsScreen(vm: MainViewModel) {
                         )
                     },
                 )
-                Text(
-                    SmartPoolMode.fromWire(draft.smartPool.mode).description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text("Selection strategy", style = MaterialTheme.typography.labelLarge)
+                HelpText(SmartPoolMode.fromWire(draft.smartPool.mode).description)
+                Eyebrow("Selection strategy")
                 ChoiceChips(
                     options = SmartPoolStrategy.entries.map { it.wire to it.label },
                     selected = SmartPoolStrategy.fromWire(draft.smartPool.strategy).wire,
@@ -249,12 +253,8 @@ fun SettingsScreen(vm: MainViewModel) {
                         )
                     },
                 )
-                Text(
-                    SmartPoolStrategy.fromWire(draft.smartPool.strategy).description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HorizontalDivider()
+                HelpText(SmartPoolStrategy.fromWire(draft.smartPool.strategy).description)
+                HorizontalDivider(color = p.border)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumberField(
                         "Max concurrent queries / resolver",
@@ -279,14 +279,12 @@ fun SettingsScreen(vm: MainViewModel) {
                         supportingText = "Resolvers per query (1–3)",
                     )
                 }
-                Text(
+                HelpText(
                     "Duplication sends each query to the selected resolver and, when above 1, the next-best " +
                         "healthy resolver; the first valid reply wins and the sibling is released without penalty. " +
                         "Keep duplication at 1 on metered or battery-constrained devices.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                HorizontalDivider()
+                HorizontalDivider(color = p.border)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumberField(
                         "Initial capacity (QPS)",
@@ -319,7 +317,7 @@ fun SettingsScreen(vm: MainViewModel) {
                         Modifier.weight(1f),
                     )
                 }
-                HorizontalDivider()
+                HorizontalDivider(color = p.border)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumberField(
                         "Probe interval healthy (s)",
@@ -364,23 +362,32 @@ fun SettingsScreen(vm: MainViewModel) {
                         Modifier.weight(1f),
                     )
                 }
-                Text(
+                HelpText(
                     "Capacity learning is AIMD: rate limits/REFUSED/SERVFAIL and repeated timeouts reduce capacity " +
                         "toward Min; healthy traffic grows it toward Max. Backed-off resolvers are excluded from " +
                         "normal selection until recovery probes succeed, while an entirely cooling-down pool still " +
                         "serves from the least-bad resolver. All resolver sockets stay protected by the VPN service.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
-                    OutlinedButton(
-                        enabled = draftDirty,
+                    PillButton(
+                        text = "Apply",
+                        onClick = applyTransport,
+                        kind = PillKind.PRIMARY,
+                        enabled = tunnelDirty,
+                        modifier = Modifier.weight(1f),
+                        height = 40.dp,
+                    )
+                    PillButton(
+                        text = "Discard",
                         onClick = {
                             draft = settings
                             vm.notifyActionCompleted("Unsaved settings discarded")
                         },
-                    ) { Text("Discard") }
+                        kind = PillKind.SECONDARY,
+                        enabled = draftDirty,
+                        modifier = Modifier.weight(1f),
+                        height = 40.dp,
+                    )
                 }
             }
         }
@@ -395,7 +402,9 @@ fun SettingsScreen(vm: MainViewModel) {
                     "Health probe interval (seconds)",
                     draft.keepAliveSeconds.toString(),
                     { text ->
-                        draft = draft.copy(keepAliveSeconds = text.filter { it.isDigit() }.take(4).toIntOrNull() ?: 10)
+                        draft = draft.copy(
+                            keepAliveSeconds = text.filter { it.isDigit() }.take(4).toIntOrNull() ?: 10,
+                        )
                     },
                     supportingText = "Each clone opens a direct-tcpip probe to the target at this interval. Minimum 10 seconds; " +
                         "timeouts alone do not mark the transport dead while proxied traffic is recent.",
@@ -407,7 +416,7 @@ fun SettingsScreen(vm: MainViewModel) {
                     placeholder = "1.1.1.1:443",
                     supportingText = "Host:port opened through the tunnel to confirm a clone still forwards traffic.",
                 )
-                HorizontalDivider()
+                HorizontalDivider(color = p.border)
                 LabeledSwitch(
                     title = "UDP gateway (udpgw)",
                     subtitle = "Relay UDP through SSH to 127.0.0.1:7300; applied with Apply. UDP errors do not restart clones.",
@@ -421,7 +430,7 @@ fun SettingsScreen(vm: MainViewModel) {
                     checked = draft.stickyUdp,
                     onCheckedChange = { draft = draft.copy(stickyUdp = it) },
                 )
-                HorizontalDivider()
+                HorizontalDivider(color = p.border)
                 LabeledSwitch(
                     title = "Mapped DNS (recommended)",
                     subtitle = "Answer DNS inside hev-socks5-tunnel and let the server resolve names. " +
@@ -437,9 +446,9 @@ fun SettingsScreen(vm: MainViewModel) {
                     checked = draft.ipv6Enabled,
                     onCheckedChange = { draft = draft.copy(ipv6Enabled = it) },
                 )
-                HorizontalDivider()
+                HorizontalDivider(color = p.border)
                 NumberField("Max concurrent connections", draft.maxConns, { draft = draft.copy(maxConns = it) })
-                Text("Log level", style = MaterialTheme.typography.labelLarge)
+                Eyebrow("Log level")
                 ChoiceChips(
                     options = listOf("debug" to "Debug", "info" to "Info", "warn" to "Warn", "error" to "Error"),
                     selected = settings.logLevel,
@@ -447,20 +456,19 @@ fun SettingsScreen(vm: MainViewModel) {
                         vm.updateSettings("Log level updated") { it.copy(logLevel = value) }
                     },
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
-                    OutlinedButton(
-                        enabled = draftDirty,
-                        onClick = {
-                            draft = settings
-                            vm.notifyActionCompleted("Unsaved settings discarded")
-                        },
-                    ) { Text("Discard") }
-                }
-                Text(
-                    "MTU, SOCKS port, TLS camouflage and probe interval changes apply on the next connection; clone and strategy edits reconcile live.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                SettingsActions(
+                    applyEnabled = tunnelDirty,
+                    onApply = applyTransport,
+                    discardEnabled = draftDirty,
+                    onDiscard = {
+                        draft = settings
+                        vm.notifyActionCompleted("Unsaved settings discarded")
+                    },
+                )
+                HelpText(
+                    "MTU, SOCKS port, TLS camouflage and probe interval changes apply on the next connection; " +
+                        "clone and strategy edits reconcile live.",
+                    faint = true,
                 )
             }
         }
@@ -484,13 +492,11 @@ fun SettingsScreen(vm: MainViewModel) {
                         Modifier.weight(1f),
                     )
                 }
-                Text(
+                HelpText(
                     "A probe timeout is diagnostic evidence, not automatically a DNS/SSH transport failure. " +
                         "Timeout bounds each keep-alive probe (3–120 s, default 15). A clone is marked degraded " +
                         "after consecutive failed checks and only asks to reconnect at the failure threshold " +
                         "(2–20, default 5); recent successful proxied traffic suppresses both.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 LabeledSwitch(
                     title = "Preserve degraded transport (recommended)",
@@ -500,22 +506,20 @@ fun SettingsScreen(vm: MainViewModel) {
                     checked = draft.preserveDegradedTunnel,
                     onCheckedChange = { draft = draft.copy(preserveDegradedTunnel = it) },
                 )
-                Text(
+                HelpText(
                     "Keep-alive interval and target are configured in the Tunnel card above. Health-check policies " +
                         "apply live without restarting active clones or the VPN service.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    faint = true,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
-                    OutlinedButton(
-                        enabled = draftDirty,
-                        onClick = {
-                            draft = settings
-                            vm.notifyActionCompleted("Unsaved settings discarded")
-                        },
-                    ) { Text("Discard") }
-                }
+                SettingsActions(
+                    applyEnabled = tunnelDirty,
+                    onApply = applyTransport,
+                    discardEnabled = draftDirty,
+                    onDiscard = {
+                        draft = settings
+                        vm.notifyActionCompleted("Unsaved settings discarded")
+                    },
+                )
             }
         }
 
@@ -525,7 +529,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 subtitle = "Slow-DNS tuning and presets. Applied when clones reconnect; most transport changes recycle them on Apply.",
             ) {
                 val detectedPreset = TransportPreset.detect(draft)
-                Text("Preset", style = MaterialTheme.typography.labelLarge)
+                Eyebrow("Preset")
                 ChoiceChips(
                     options = TransportPreset.entries.map { it.wire to it.label },
                     selected = detectedPreset?.wire ?: "custom",
@@ -535,13 +539,11 @@ fun SettingsScreen(vm: MainViewModel) {
                         }
                     },
                 )
-                Text(
+                HelpText(
                     detectedPreset?.description
                         ?: "Custom values — pick a preset or keep tuning the advanced knobs below.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                HorizontalDivider()
+                HorizontalDivider(color = p.border)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumberField(
                         "Send buffer (KiB)",
@@ -556,28 +558,24 @@ fun SettingsScreen(vm: MainViewModel) {
                         Modifier.weight(1f),
                     )
                 }
-                Text(
+                HelpText(
                     "Send/receive buffers size the smux stream window, KCP window and outbound socket buffers. " +
                         "1024/4096 KiB preserves the previous engine defaults; lower them on constrained devices " +
                         "or raise them on high-RTT links.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text("SSH cipher", style = MaterialTheme.typography.labelLarge)
+                Eyebrow("SSH cipher")
                 ChoiceChips(
                     options = SshCipher.entries.map { it.wire to it.label },
                     selected = SshCipher.fromWire(draft.cipher).wire,
                     onSelect = { draft = draft.copy(cipher = it) },
                 )
-                Text(
+                HelpText(
                     "Selects the SSH transport cipher (the dnstt Noise layer itself is fixed to ChaCha20-Poly1305). " +
                         "The choice is preferred first and the remaining supported ciphers act as fallbacks, so an " +
                         "unsupported choice cannot break the handshake. ChaCha20-Poly1305 is usually fastest on mobile " +
                         "CPUs without AES acceleration.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                HorizontalDivider()
+                HorizontalDivider(color = p.border)
                 LabeledSwitch(
                     title = "TCP_NODELAY",
                     subtitle = "Disable Nagle on TCP sockets and forwarded streams for lower interactive latency.",
@@ -596,7 +594,7 @@ fun SettingsScreen(vm: MainViewModel) {
                     checked = draft.compression,
                     onCheckedChange = { draft = draft.copy(compression = it) },
                 )
-                HorizontalDivider()
+                HorizontalDivider(color = p.border)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumberField(
                         "Connect timeout (s)",
@@ -611,11 +609,9 @@ fun SettingsScreen(vm: MainViewModel) {
                         Modifier.weight(1f),
                     )
                 }
-                Text(
+                HelpText(
                     "Connect timeout bounds DNS/SSH setup and the matching hev tunnel budget. Max reconnects is the " +
                         "number of consecutive failed attempts before a 30 s quarantine; 0 retries forever.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NumberField(
@@ -631,20 +627,19 @@ fun SettingsScreen(vm: MainViewModel) {
                         Modifier.weight(1f),
                     )
                 }
-                Text(
+                HelpText(
                     "Polling keeps a downstream DNS query in flight while the tunnel is idle. A short start interval " +
                         "improves responsiveness; the maximum caps background polling.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = tunnelDirty, onClick = applyTransport) { Text("Apply") }
-                    OutlinedButton(enabled = draftDirty, onClick = { draft = settings }) { Text("Discard") }
-                }
-                Text(
+                SettingsActions(
+                    applyEnabled = tunnelDirty,
+                    onApply = applyTransport,
+                    discardEnabled = draftDirty,
+                    onDiscard = { draft = settings },
+                )
+                HelpText(
                     "Presets map to the existing buffers, KCP mode, timeout and DNS poll knobs. Applying any transport change goes through the normal fingerprint reconcile and recycles clones.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    faint = true,
                 )
             }
         }
@@ -658,47 +653,71 @@ fun SettingsScreen(vm: MainViewModel) {
                     onCheckedChange = { draft = draft.copy(autoReconnect = it) },
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.BatteryChargingFull, contentDescription = null)
+                    Icon(
+                        Icons.Filled.BatteryChargingFull,
+                        contentDescription = null,
+                        tint = if (batteryIgnored) p.green else p.amber,
+                        modifier = Modifier.size(18.dp),
+                    )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         if (batteryIgnored) "Exempt from battery optimisation" else "Battery optimisation is enabled",
-                        style = MaterialTheme.typography.bodySmall,
+                        color = if (batteryIgnored) p.green else p.text,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (batteryIgnored) androidx.compose.ui.text.font.FontWeight.SemiBold else null,
                         modifier = Modifier.weight(1f),
                     )
                 }
+                val oem = remember { BatteryOptimization.oemIntent(context) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        runCatching { context.startActivity(BatteryOptimization.requestIgnoreIntent(context)) }
-                            .onFailure { runCatching { context.startActivity(BatteryOptimization.settingsIntent()) } }
-                    }) { Text("Request exemption") }
-                    val oem = remember { BatteryOptimization.oemIntent(context) }
+                    PillButton(
+                        text = "Request exemption",
+                        onClick = {
+                            runCatching { context.startActivity(BatteryOptimization.requestIgnoreIntent(context)) }
+                                .onFailure { runCatching { context.startActivity(BatteryOptimization.settingsIntent()) } }
+                        },
+                        kind = PillKind.PRIMARY,
+                        modifier = Modifier.weight(1f),
+                        compact = true,
+                        height = 38.dp,
+                    )
                     if (oem != null) {
-                        OutlinedButton(onClick = { runCatching { context.startActivity(oem) } }) {
-                            Text("OEM settings")
-                        }
+                        PillButton(
+                            text = "OEM settings",
+                            onClick = { runCatching { context.startActivity(oem) } },
+                            kind = PillKind.SECONDARY,
+                            modifier = Modifier.weight(1f),
+                            compact = true,
+                            height = 38.dp,
+                        )
                     }
                 }
-                BatteryOptimization.tips.forEach { tip ->
-                    Text(
-                        "• $tip",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    BatteryOptimization.tips.forEach { tip ->
+                        Text(
+                            "• $tip",
+                            color = p.muted,
+                            fontSize = 10.5.sp,
+                            lineHeight = 15.sp,
+                        )
+                    }
                 }
             }
         }
 
         item {
             CollapsibleCard(title = "Maintenance") {
-                Button(onClick = { showRestore = true }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Restore default settings")
-                }
-                Text(
-                    "Resets theme, MTU, ports, strategy, keep-alive, transport tuning, split selection and log level. Profiles, resolvers and clones are kept.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                PillButton(
+                    text = "Restore default settings",
+                    onClick = { showRestore = true },
+                    kind = PillKind.DANGER,
+                    icon = Icons.Filled.Refresh,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 42.dp,
+                )
+                HelpText(
+                    "Resets theme, MTU, ports, strategy, keep-alive, transport tuning, split selection and log level. " +
+                        "Profiles, resolvers and clones are kept.",
                 )
             }
         }
@@ -709,15 +728,9 @@ fun SettingsScreen(vm: MainViewModel) {
                 KeyValueRow("Go core", BuildConfig.GO_CORE_VERSION)
                 KeyValueRow("Package", BuildConfig.APPLICATION_ID)
                 KeyValueRow("Engine", "dnstt · SSH · SOCKS5 · udpgw · hev-socks5-tunnel")
-                Text(
-                    "Traffic counters reset without dropping the VPN. Clone edits are reconciled by diff.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                HelpText("Traffic counters reset without dropping the VPN. Clone edits are reconciled by diff.")
             }
         }
-
-        item { Spacer(Modifier.size(24.dp)) }
     }
 
     if (showRestore) {
@@ -730,6 +743,44 @@ fun SettingsScreen(vm: MainViewModel) {
                 draft = AppSettings()
             },
             onDismiss = { showRestore = false },
+        )
+    }
+}
+
+@Composable
+private fun HelpText(text: String, faint: Boolean = false) {
+    val p = LocalPalette.current
+    Text(
+        text,
+        color = if (faint) p.faint else p.muted,
+        fontSize = if (faint) 10.5.sp else 11.5.sp,
+        lineHeight = if (faint) 15.sp else 16.sp,
+    )
+}
+
+@Composable
+private fun SettingsActions(
+    applyEnabled: Boolean,
+    onApply: () -> Unit,
+    discardEnabled: Boolean,
+    onDiscard: () -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PillButton(
+            text = "Apply",
+            onClick = onApply,
+            kind = PillKind.PRIMARY,
+            enabled = applyEnabled,
+            modifier = Modifier.weight(1f),
+            height = 40.dp,
+        )
+        PillButton(
+            text = "Discard",
+            onClick = onDiscard,
+            kind = PillKind.SECONDARY,
+            enabled = discardEnabled,
+            modifier = Modifier.weight(1f),
+            height = 40.dp,
         )
     }
 }

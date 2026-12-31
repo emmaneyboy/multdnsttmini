@@ -12,19 +12,19 @@ object Routes {
     const val SETTINGS = "settings"
     const val LOGS = "logs"
 
-    val topLevel = listOf(DASHBOARD, CLONES, PROFILES, HOTSHARE, MORE)
+    val topLevel = listOf(DASHBOARD, CLONES, RESOLVERS, PROFILES, MORE)
 
     fun title(route: String?): String = when (route) {
-        DASHBOARD -> "Dashboard"
+        DASHBOARD -> "Cockpit"
         CLONES -> "Clones"
         PROFILES -> "Profiles"
         RESOLVERS -> "Resolvers"
         MORE -> "More"
-        HOTSHARE -> "Hotshare"
+        HOTSHARE -> "Share"
         SPLIT -> "Split tunneling"
-        DIAGNOSTICS -> "Diagnostics"
+        DIAGNOSTICS -> "Monitor"
         SETTINGS -> "Settings"
-        LOGS -> "Live logs"
-        else -> "Dashboard"
+        LOGS -> "Logs"
+        else -> "Cockpit"
     }
 }

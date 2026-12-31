@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import com.emmaneyboy.multdnstt.ui.theme.LocalPalette
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -57,7 +58,11 @@ fun QrCodeImage(url: String, modifier: Modifier = Modifier) {
         )
     } else {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+            CircularProgressIndicator(
+                modifier = Modifier.size(24.dp),
+                color = LocalPalette.current.accentHi,
+                strokeWidth = 2.dp,
+            )
         }
     }
 }

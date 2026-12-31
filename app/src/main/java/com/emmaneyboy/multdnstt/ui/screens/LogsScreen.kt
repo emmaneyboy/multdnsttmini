@@ -2,8 +2,11 @@ package com.emmaneyboy.multdnstt.ui.screens
 
 import android.content.Intent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,21 +16,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,15 +35,26 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emmaneyboy.multdnstt.data.LogRepository
 import com.emmaneyboy.multdnstt.engine.LogLine
 import com.emmaneyboy.multdnstt.ui.MainViewModel
+import com.emmaneyboy.multdnstt.ui.components.CompactTextField
+import com.emmaneyboy.multdnstt.ui.components.Dot
+import com.emmaneyboy.multdnstt.ui.components.PageHeader
+import com.emmaneyboy.multdnstt.ui.components.PillButton
+import com.emmaneyboy.multdnstt.ui.components.PillKind
+import com.emmaneyboy.multdnstt.ui.components.SelectField
+import com.emmaneyboy.multdnstt.ui.theme.LocalPalette
 
 @Composable
 fun LogsScreen(vm: MainViewModel) {
+    val p = LocalPalette.current
     val lines by LogRepository.lines.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -68,146 +74,184 @@ fun LogsScreen(vm: MainViewModel) {
                     )
         }
     }
+    val warnCount = remember(lines) { lines.count { it.level == "warn" } }
+    val errorCount = remember(lines) { lines.count { it.level == "error" } }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(top = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            listOf(
-                "debug" to "All",
-                "info" to "Info",
-                "warn" to "Warn",
-                "error" to "Error",
-            ).forEach { (value, label) ->
-                FilterChip(
-                    selected = level == value,
-                    onClick = { level = value },
-                    label = { Text(label) },
-                )
-            }
-        }
-
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-            singleLine = true,
-            label = { Text("Search logs") },
-            placeholder = { Text("message, scope or level") },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { query = "" }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                    }
-                }
-            },
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "${filtered.size} line(s) · newest first",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
+            PageHeader(
+                title = "Logs",
+                subtitle = "${filtered.size} line(s) · newest first · " +
+                    "$warnCount warn · $errorCount error",
+                trailing = {
+                    PillButton(
+                        text = "Clear",
+                        onClick = { vm.clearLogs() },
+                        kind = PillKind.DANGER,
+                        compact = true,
+                        height = 34.dp,
+                    )
+                },
             )
-            TextButton(onClick = {
-                paused = !paused
-                vm.setLogsPaused(paused)
-            }) {
-                Icon(
-                    if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SelectField(
+                    value = level,
+                    options = listOf(
+                        "debug" to "All",
+                        "info" to "Info",
+                        "warn" to "Warn",
+                        "error" to "Error",
+                    ),
+                    onSelect = { level = it },
+                    modifier = Modifier.width(92.dp),
+                    height = 38.dp,
                 )
-                Spacer(Modifier.width(4.dp))
-                Text(if (paused) "Resume" else "Pause")
+                CompactTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = "Search logs…",
+                    modifier = Modifier.weight(1f),
+                )
+                PillButton(
+                    text = if (paused) "Resume" else "Pause",
+                    onClick = {
+                        paused = !paused
+                        vm.setLogsPaused(paused)
+                    },
+                    kind = if (paused) PillKind.PRIMARY else PillKind.SECONDARY,
+                    icon = if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                    compact = true,
+                    height = 38.dp,
+                )
             }
-            TextButton(onClick = {
-                clipboard.setText(AnnotatedString(LogRepository.exportText(level, query)))
-                vm.notifyActionCompleted("Logs copied")
-            }) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Copy")
-            }
-            TextButton(onClick = {
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, LogRepository.exportText(level, query))
-                    putExtra(Intent.EXTRA_SUBJECT, "MultDnstt Mini logs")
-                }
-                runCatching { context.startActivity(Intent.createChooser(intent, "Export logs")) }
-            }) {
-                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Export")
-            }
-            TextButton(onClick = { vm.clearLogs() }) {
-                Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Clear")
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PillButton(
+                    text = "Copy",
+                    onClick = {
+                        clipboard.setText(AnnotatedString(LogRepository.exportText(level, query)))
+                        vm.notifyActionCompleted("Logs copied")
+                    },
+                    kind = PillKind.SECONDARY,
+                    icon = Icons.Filled.ContentCopy,
+                    compact = true,
+                    height = 34.dp,
+                    modifier = Modifier.weight(1f),
+                )
+                PillButton(
+                    text = "Export",
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, LogRepository.exportText(level, query))
+                            putExtra(Intent.EXTRA_SUBJECT, "MultDnstt Mini logs")
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(intent, "Export logs")) }
+                    },
+                    kind = PillKind.SECONDARY,
+                    icon = Icons.Filled.Share,
+                    compact = true,
+                    height = 34.dp,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
 
+        Spacer(Modifier.size(10.dp))
+
+        val listShape = RoundedCornerShape(14.dp)
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
-                .padding(horizontal = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+                .background(p.surface, listShape)
+                .border(1.dp, p.border, listShape),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (filtered.isEmpty()) {
                 item {
-                    Text(
-                        if (paused) "Log stream paused" else "No log lines match the current filters",
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 32.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    )
+                            .padding(vertical = 36.dp, horizontal = 16.dp),
+                    ) {
+                        Text(
+                            if (paused) "Log stream paused" else "No log lines match the current filters",
+                            modifier = Modifier.fillMaxWidth(),
+                            color = p.muted,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
-            itemsIndexed(filtered) { index, line ->
-                LogRow(line, index)
+            itemsIndexed(filtered) { _, line ->
+                LogRow(line)
             }
         }
+
+        Spacer(Modifier.size(14.dp))
     }
 }
 
 @Composable
-private fun LogRow(line: LogLine, index: Int) {
-    val color: Color = when (line.level) {
-        "error" -> MaterialTheme.colorScheme.error
-        "warn" -> MaterialTheme.colorScheme.tertiary
-        "debug" -> MaterialTheme.colorScheme.onSurfaceVariant
-        else -> MaterialTheme.colorScheme.onSurface
+private fun LogRow(line: LogLine) {
+    val p = LocalPalette.current
+    val levelColor: Color = when (line.level) {
+        "error" -> p.red
+        "warn" -> p.amber
+        "info" -> p.blue
+        else -> p.faint
     }
     val time = remember(line.t) {
         java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date(line.t))
     }
-    Text(
-        text = "$time ${line.level.uppercase().take(1)} [${line.scope}] ${line.msg}",
-        color = color,
-        fontFamily = FontFamily.Monospace,
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 1.dp),
-    )
+            .background(p.surface2, RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Text(
+            time,
+            color = p.faint,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 9.5.sp,
+            maxLines = 1,
+            modifier = Modifier.padding(top = 1.dp),
+        )
+        Dot(levelColor, modifier = Modifier.padding(top = 4.dp), size = 5.dp)
+        Column(Modifier.weight(1f)) {
+            Text(
+                "${line.level.uppercase().take(1)} [${line.scope}]",
+                color = levelColor,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                line.msg,
+                color = p.text,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+            )
+        }
+    }
 }
