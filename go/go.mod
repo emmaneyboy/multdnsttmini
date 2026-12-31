@@ -10,6 +10,16 @@ require (
 	www.bamsoftware.com/git/dnstt.git v0.0.0-00010101000000-000000000000
 )
 
+require (
+	github.com/klauspost/cpuid/v2 v2.2.6 // indirect
+	github.com/klauspost/reedsolomon v1.12.0 // indirect
+	github.com/pkg/errors v0.9.1 // indirect
+	github.com/tjfoc/gmsm v1.4.1 // indirect
+	golang.org/x/net v0.48.0 // indirect
+	golang.org/x/sys v0.40.0 // indirect
+	golang.org/x/time v0.14.0 // indirect
+)
+
 // Original dnstt (bamsoftware) release 20260501 is vendored under
 // ./upstream/dnstt. Keeping the upstream import path means the dns, noise and
 // turbotunnel packages stay byte-compatible with www.bamsoftware.com/git/dnstt.git.

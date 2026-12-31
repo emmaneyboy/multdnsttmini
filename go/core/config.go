@@ -202,11 +202,11 @@ func defaultConfig() Config {
 			Enabled:                  true,
 			Mode:                     SmartModePerClone,
 			Strategy:                 SmartStrategyAuto,
-			MaxConcurrent:            8,
+			MaxConcurrent:            12,
 			QueryDuplication:         1,
-			InitialCapacityQPS:       smartInitialCapacityQPS,
+			InitialCapacityQPS:       12.0,
 			MinCapacityQPS:           smartMinCapacityQPS,
-			MaxCapacityQPS:           smartMaxCapacityQPS,
+			MaxCapacityQPS:           600.0,
 			ProbeIntervalSec:         20,
 			DegradedProbeIntervalSec: 5,
 			RecoveryCooldownSec:      15,
@@ -349,7 +349,7 @@ func (s *SmartPoolConfig) normalize() {
 	s.Mode = normalizeSmartPoolMode(s.Mode)
 	s.Strategy = normalizeSmartPoolStrategy(s.Strategy)
 	if s.MaxConcurrent <= 0 {
-		s.MaxConcurrent = 8
+		s.MaxConcurrent = 12
 	}
 	s.MaxConcurrent = clampInt(s.MaxConcurrent, 1, 32)
 	if s.QueryDuplication <= 0 {

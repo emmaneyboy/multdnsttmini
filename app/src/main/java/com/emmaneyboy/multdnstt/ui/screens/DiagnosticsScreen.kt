@@ -237,6 +237,11 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                         HorizontalDivider(color = p.border)
                         KeyValueRow("Mode", SmartPoolMode.fromWire(pool.mode).label)
                         KeyValueRow("Strategy", SmartPoolStrategy.fromWire(pool.strategy).label)
+                        if (SmartPoolMode.fromWire(pool.mode) == SmartPoolMode.SHARED) {
+                            Note(
+                                "Shared candidates: ${pool.sharedCandidates} · Eligible: ${pool.eligible}",
+                            )
+                        }
                         KeyValueRow("State", pool.backend.ifBlank { "idle" })
                         KeyValueRow(
                             "Best resolver",

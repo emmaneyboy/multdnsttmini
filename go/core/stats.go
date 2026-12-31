@@ -99,6 +99,8 @@ type SmartPoolSnapshot struct {
 	WorstResolver       string  `json:"worstResolver"`
 	BestScore           float64 `json:"bestScore"`
 	WorstScore          float64 `json:"worstScore"`
+	SharedCandidates    int     `json:"sharedCandidates"`
+	Eligible            int     `json:"eligible"`
 }
 
 // UdpGwSnapshot is the sticky UDP gateway status.

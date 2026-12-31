@@ -207,6 +207,8 @@ data class SmartPoolSnapshot(
     val worstResolver: String = "",
     val bestScore: Double = 0.0,
     val worstScore: Double = 0.0,
+    val sharedCandidates: Int = 0,
+    val eligible: Int = 0,
 )
 
 @Serializable

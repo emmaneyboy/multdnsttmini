@@ -114,16 +114,50 @@ func (p *resolverPool) syncConfig(cfg Config) {
 			}
 		}
 	}
+	// Reset global flags first
+	for _, st := range next {
+		if st != nil {
+			st.global = false
+		}
+	}
+
 	if p.smartCfg.Mode == SmartModeShared {
-		// Only the shared pool consumes the top-level resolver list. Keeping
-		// it out of the stats map otherwise avoids background probes for
-		// resolvers no tunnel can use in per-clone mode.
+		// Primary source: top-level Config.Resolvers
 		for _, r := range cfg.Resolvers {
 			upsert(r, true)
+		}
+
+		// Safety net: if top-level list is empty, promote unique resolvers
+		// from all enabled clones so shared mode never starts with zero candidates.
+		if len(cfg.Resolvers) == 0 {
+			seen := make(map[string]bool)
+			for _, clone := range cfg.Clones {
+				if !clone.Enabled {
+					continue
+				}
+				for _, r := range clone.Resolvers {
+					key := resolverKey(r)
+					if !seen[key] {
+						seen[key] = true
+						upsert(r, true)
+					}
+				}
+			}
 		}
 	}
 	p.stats = next
 	p.order = order
+	if p.smartCfg.Mode == SmartModeShared {
+		globals := 0
+		for _, st := range p.stats {
+			if st != nil && st.global {
+				globals++
+			}
+		}
+		if p.eng != nil && p.eng.logs != nil {
+			p.eng.logs.infof("smart-pool", "shared mode candidates: %d", globals)
+		}
+	}
 }
 
 func (p *resolverPool) setActive(key string, delta int) {

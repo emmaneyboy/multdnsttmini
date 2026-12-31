@@ -12,9 +12,9 @@ import (
 
 // Capacity learning and scoring constants for the smart resolver pool.
 const (
-	smartInitialCapacityQPS = 10.0
+	smartInitialCapacityQPS = 12.0
 	smartMinCapacityQPS     = 2.0
-	smartMaxCapacityQPS     = 500.0
+	smartMaxCapacityQPS     = 600.0
 	smartCapacityBurstSec   = 2.0
 	smartPressureHalfLife   = 15 * time.Second
 	smartOutcomeAlpha       = 0.15
@@ -109,10 +109,43 @@ func (p *resolverPool) smartEnabledLocked() bool {
 	return true
 }
 
+// effectiveMaxConcurrentLocked returns the per-resolver in-flight cap.
+// In shared mode it scales lightly with the number of healthy clones.
+func (p *resolverPool) effectiveMaxConcurrentLocked() int {
+	base := p.smartCfg.MaxConcurrent
+	if base <= 0 {
+		base = 12
+	}
+	if p.smartCfg.Mode != SmartModeShared {
+		return base
+	}
+
+	healthy := 0
+	if p.eng != nil {
+		// Prefer a real helper if it exists. Otherwise use a safe fallback.
+		if counter, ok := interface{}(p.eng).(interface{ healthyCloneCount() int }); ok {
+			healthy = counter.healthyCloneCount()
+		} else {
+			healthy = 4 // conservative fallback
+		}
+	}
+	if healthy < 2 {
+		return base
+	}
+	scaled := base + healthy/2
+	if scaled > 24 {
+		scaled = 24
+	}
+	return scaled
+}
+
 func (p *resolverPool) recoverySuccessesLocked() int {
 	n := p.smartCfg.RecoverySuccesses
 	if n <= 0 {
 		n = 2
+	}
+	if p.smartCfg.Mode == SmartModeShared && n > 1 {
+		n--
 	}
 	return n
 }
@@ -121,6 +154,12 @@ func (p *resolverPool) recoveryCooldownLocked() time.Duration {
 	sec := p.smartCfg.RecoveryCooldownSec
 	if sec <= 0 {
 		sec = 15
+	}
+	if p.smartCfg.Mode == SmartModeShared {
+		sec = int(float64(sec) * 0.75)
+		if sec < 8 {
+			sec = 8
+		}
 	}
 	return time.Duration(sec) * time.Second
 }
@@ -423,7 +462,11 @@ func (p *resolverPool) smartRateLimitLocked(st *resolverStats, now time.Time) {
 	sm.ewmaSuccess *= 0.85
 	sm.tokens -= 1
 	p.smartRateLimited++
-	p.smartCutCapacityLocked(sm, now, 0.7)
+	factor := 0.7
+	if p.smartCfg.Mode == SmartModeShared {
+		factor = 0.8
+	}
+	p.smartCutCapacityLocked(sm, now, factor)
 	// Slightly under the threshold to allow for decay between replies.
 	if sm.rateLimitRecent >= smartPressureThreshold-0.5 && sm.ewmaSuccess < smartFailingSuccess {
 		p.smartEnterBackoffLocked(st, now, "rate_limited", p.recoveryCooldownLocked())
@@ -995,7 +1038,7 @@ func (p *resolverPool) smartPlan(req smartPlanRequest) []ResolverConfig {
 	// Drop benched resolvers first so healthy spares can take their slots.
 	cands = p.smartEligibleLocked(cands, now)
 	allBackoff := p.smartAllBackoffLocked(cands, now)
-	cands = p.smartRankCandidatesLocked(cands, p.smartCfg.MaxConcurrent, now)
+	cands = p.smartRankCandidatesLocked(cands, p.effectiveMaxConcurrentLocked(), now)
 	if len(cands) == 0 {
 		return nil
 	}
@@ -1112,6 +1155,23 @@ func (p *resolverPool) smartSnapshot() SmartPoolSnapshot {
 			if st := p.stats[key]; st != nil {
 				candidates = append(candidates, st)
 			}
+		}
+	}
+	snap.SharedCandidates = 0
+	snap.Eligible = 0
+
+	if p.smartCfg.Mode == SmartModeShared {
+		for _, st := range candidates {
+			if st != nil && st.global {
+				snap.SharedCandidates++
+			}
+		}
+	}
+
+	for _, st := range candidates {
+		state := p.smartStateLocked(st, now)
+		if state == "healthy" || state == "recovering" || state == "degraded" {
+			snap.Eligible++
 		}
 	}
 	snap.Total = len(candidates)

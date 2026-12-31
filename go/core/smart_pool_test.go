@@ -43,11 +43,11 @@ func TestSmartPoolConfigDefaultsNormalizationAndFingerprint(t *testing.T) {
 	if !sp.Enabled ||
 		sp.Mode != SmartModePerClone ||
 		sp.Strategy != SmartStrategyAuto ||
-		sp.MaxConcurrent != 8 ||
+		sp.MaxConcurrent != 12 ||
 		sp.QueryDuplication != 1 ||
-		sp.InitialCapacityQPS != 10 ||
+		sp.InitialCapacityQPS != 12 ||
 		sp.MinCapacityQPS != 2 ||
-		sp.MaxCapacityQPS != 500 ||
+		sp.MaxCapacityQPS != 600 ||
 		sp.ProbeIntervalSec != 20 ||
 		sp.DegradedProbeIntervalSec != 5 ||
 		sp.RecoveryCooldownSec != 15 ||

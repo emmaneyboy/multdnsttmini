@@ -519,6 +519,11 @@ fun DashboardScreen(
                         accent = if (pool.rateLimited > 0) p.amber else p.text,
                     )
                 }
+                if (SmartPoolMode.fromWire(pool.mode) == SmartPoolMode.SHARED) {
+                    Note(
+                        "Shared candidates: ${pool.sharedCandidates} · Eligible: ${pool.eligible}",
+                    )
+                }
                 if (pool.bestResolver.isNotBlank() || pool.worstResolver.isNotBlank()) {
                     Note(
                         "Best: ${pool.bestResolver.ifBlank { "—" }} " +
