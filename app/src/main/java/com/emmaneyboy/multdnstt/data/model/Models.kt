@@ -88,15 +88,15 @@ data class SmartPoolSettings(
     /** auto | round_robin | lowest_latency | weighted */
     val strategy: String = "auto",
     /** Maximum concurrent in-flight queries per resolver (1–32). */
-    val maxConcurrent: Int = 8,
+    val maxConcurrent: Int = 12,
     /** Number of resolvers that receive each query (1–3). */
     val queryDuplication: Int = 1,
     /** Starting learned capacity in QPS. */
-    val initialCapacityQps: Int = 10,
+    val initialCapacityQps: Int = 12,
     /** Floor for multiplicative decrease in QPS. */
     val minCapacityQps: Int = 2,
     /** Ceiling for additive increase in QPS. */
-    val maxCapacityQps: Int = 500,
+    val maxCapacityQps: Int = 600,
     /** Background probe interval while resolvers are healthy (seconds). */
     val probeIntervalSec: Int = 20,
     /** Faster background probe interval while degraded/backing off (seconds). */
