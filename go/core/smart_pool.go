@@ -76,6 +76,8 @@ type smartPlanRequest struct {
 	Excluded map[string]bool
 	MaxTargets int
 	IsHedge bool
+	// Opened limits planning to the resolvers the tunnel has sockets for.
+	Opened map[string]bool
 }
 
 // smartQueryPolicy adapts one tunnel (and its clone scope) to the shared smart
@@ -85,6 +87,7 @@ type smartQueryPolicy struct {
 	ctx      context.Context
 	cloneID  string
 	assigned []ResolverConfig
+	opened   map[string]bool
 }
 
 func (q *smartQueryPolicy) PlanQuery(query []byte, attempt int) []dnsttclient.ResolverTarget {
@@ -102,7 +105,7 @@ func (q *smartQueryPolicy) PlanQueryContext(ctx context.Context, query []byte, a
 		ctx = q.ctx
 	}
 	picked := q.engine.resolvers.smartPlanContext(ctx, smartPlanRequest{
-		CloneID: q.cloneID, Assigned: q.assigned, MaxTargets: 1,
+		CloneID: q.cloneID, Assigned: q.assigned, MaxTargets: 1, Opened: q.opened,
 	})
 	if len(picked) == 0 {
 		return nil
@@ -132,7 +135,7 @@ func (q *smartQueryPolicy) PlanHedge(query []byte, used []dnsttclient.ResolverTa
 		excluded[target.Key] = true
 	}
 	picked := q.engine.resolvers.smartPlanContext(q.ctx, smartPlanRequest{
-		CloneID: q.cloneID, Assigned: q.assigned, Excluded: excluded, MaxTargets: 1, IsHedge: true,
+		CloneID: q.cloneID, Assigned: q.assigned, Excluded: excluded, MaxTargets: 1, IsHedge: true, Opened: q.opened,
 	})
 	out := make([]dnsttclient.ResolverTarget, 0, len(picked))
 	for _, r := range picked {
@@ -732,8 +735,13 @@ func (p *resolverPool) smartTransportFor(c *clone) ([]dnsttclient.ResolverTarget
 	if len(candidates) == 0 {
 		return nil, nil
 	}
+	if len(candidates) > dnsttclient.MaxPoolTargets {
+		candidates = candidates[:dnsttclient.MaxPoolTargets]
+	}
+	opened := make(map[string]bool, len(candidates))
 	targets := make([]dnsttclient.ResolverTarget, 0, len(candidates))
 	for _, r := range candidates {
+		opened[resolverKey(r)] = true
 		targets = append(targets, dnsttclient.ResolverTarget{
 			Key:     resolverKey(r),
 			Type:    r.Type,
@@ -745,6 +753,7 @@ func (p *resolverPool) smartTransportFor(c *clone) ([]dnsttclient.ResolverTarget
 		ctx:      c.ctx,
 		cloneID:  c.cfg.ID,
 		assigned: append([]ResolverConfig(nil), c.cfg.Resolvers...),
+		opened:   opened,
 	}
 	return targets, policy
 }
@@ -789,6 +798,20 @@ func (p *resolverPool) allResolverConfigsLocked() []ResolverConfig {
 }
 
 func (p *resolverPool) smartCandidateStatsLocked(req smartPlanRequest) []*resolverStats {
+	all := p.smartModeStatsLocked(req)
+	if req.Opened == nil {
+		return all
+	}
+	out := all[:0]
+	for _, st := range all {
+		if req.Opened[resolverKey(st.cfg)] {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+func (p *resolverPool) smartModeStatsLocked(req smartPlanRequest) []*resolverStats {
 	if p.smartCfg.Mode == SmartModeShared {
 		out := make([]*resolverStats, 0, len(p.order))
 		for _, key := range p.order {

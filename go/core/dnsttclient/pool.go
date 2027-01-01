@@ -60,7 +60,7 @@ type ContextQueryPolicy interface {
 
 const (
 	defaultQueryTimeout = 2500 * time.Millisecond
-	maxPoolTargets      = 64
+	MaxPoolTargets      = 64
 	// poolRecentTTL suppresses the second copy of a duplicated query and late
 	// replies for an ID that has just been retired. New queries never reuse an
 	// ID in this window.
@@ -130,6 +130,9 @@ type poolPacketConn struct {
 	idCounter uint16
 	pending   map[uint16]*pendingDNS
 	recent    map[uint16]time.Time
+	// late marks retired IDs that timed out and have not been answered, so a
+	// slow reply is still delivered once.
+	late map[uint16]bool
 }
 
 func newPoolPacketConn(ctx context.Context, opts Options, control func(network, address string, c syscall.RawConn) error) (*poolPacketConn, *net.UDPAddr, error) {
@@ -139,7 +142,9 @@ func newPoolPacketConn(ctx context.Context, opts Options, control func(network, 
 	if len(opts.Resolvers) == 0 {
 		return nil, nil, errors.New("no resolvers for multi-resolver transport")
 	}
-	poolCtx, cancel := context.WithCancel(ctx)
+	// ctx bounds only the dial: the caller cancels it once the tunnel is up.
+	// The pool lives until Close.
+	poolCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	timeout := opts.QueryTimeout
 	if timeout <= 0 {
 		timeout = defaultQueryTimeout
@@ -156,6 +161,7 @@ func newPoolPacketConn(ctx context.Context, opts Options, control func(network, 
 		idCounter:    uint16(time.Now().UnixNano()),
 		pending:      make(map[uint16]*pendingDNS),
 		recent:       make(map[uint16]time.Time),
+		late:         make(map[uint16]bool),
 	}
 	cleanup := func() {
 		cancel()
@@ -171,7 +177,7 @@ func newPoolPacketConn(ctx context.Context, opts Options, control func(network, 
 		emit(opts.Logf, "warn", "resolver pool skipping %s: %v", address, err)
 	}
 	for _, target := range opts.Resolvers {
-		if len(pc.targets) >= maxPoolTargets {
+		if len(pc.targets) >= MaxPoolTargets {
 			break
 		}
 		if !strings.EqualFold(strings.TrimSpace(target.Type), "udp") {
@@ -190,7 +196,7 @@ func newPoolPacketConn(ctx context.Context, opts Options, control func(network, 
 		if _, exists := pc.targets[key]; exists {
 			continue
 		}
-		lookupCtx, lookupCancel := context.WithTimeout(poolCtx, 3*time.Second)
+		lookupCtx, lookupCancel := context.WithTimeout(ctx, 3*time.Second)
 		addr, err := resolveUDPAddr(lookupCtx, opts.Resolver, target.Address)
 		lookupCancel()
 		if err != nil {
@@ -295,13 +301,18 @@ func (p *poolPacketConn) handleResponse(from ResolverTarget, data []byte) {
 			pd.hedgeAt = now
 		}
 	}
-	seenRecent := false
+	seenRecent, late := false, false
 	if pd == nil {
 		if until, ok := p.recent[id]; ok {
 			if now.Before(until) {
 				seenRecent = true
+				if p.late[id] && rcode != 2 && rcode != 5 {
+					late = true
+					delete(p.late, id)
+				}
 			} else {
 				delete(p.recent, id)
+				delete(p.late, id)
 			}
 		}
 	}
@@ -324,7 +335,7 @@ func (p *poolPacketConn) handleResponse(from ResolverTarget, data []byte) {
 		}
 		p.releaseShadowed(pd, from)
 		// A valid response continues below and is forwarded to DNSPacketConn.
-	} else if seenRecent {
+	} else if seenRecent && !late {
 		// Retired ID: normally a second copy from a duplicated query. A
 		// REFUSED/SERVFAIL still proves the resolver is throttling, even
 		// though its in-flight quota was already released.
@@ -382,6 +393,7 @@ func (p *poolPacketConn) sweepLoop() {
 				if now.Sub(pd.sentAt) >= p.queryTimeout {
 					delete(p.pending, id)
 					p.recent[id] = now.Add(poolRecentTTL)
+					p.late[id] = true
 					expired = append(expired, pd.reserved)
 					continue
 				}
@@ -393,6 +405,7 @@ func (p *poolPacketConn) sweepLoop() {
 			for id, until := range p.recent {
 				if !now.Before(until) {
 					delete(p.recent, id)
+					delete(p.late, id)
 				}
 			}
 			p.mu.Unlock()
@@ -490,6 +503,7 @@ func (p *poolPacketConn) allocateIDLocked(now time.Time, pd *pendingDNS) []Resol
 			continue
 		}
 		p.idCounter = id
+		delete(p.late, id)
 		pd.id = id
 		p.pending[id] = pd
 		return nil
@@ -503,6 +517,7 @@ func (p *poolPacketConn) allocateIDLocked(now time.Time, pd *pendingDNS) []Resol
 		replaced = append(replaced, old.reserved...)
 	}
 	delete(p.recent, start)
+	delete(p.late, start)
 	p.pending[start] = pd
 	return replaced
 }
@@ -594,14 +609,13 @@ func (p *poolPacketConn) WriteTo(query []byte, _ net.Addr) (int, error) {
 	default:
 	}
 	replaced := p.allocateIDLocked(now, pd)
-	p.mu.Unlock()
 	id := pd.id
+	// Rewrite under the lock: a hedge may read pd.query as soon as it is free.
 	if len(rewritten) >= 2 {
 		binary.BigEndian.PutUint16(rewritten[:2], id)
-	}
-	if len(rewritten) >= 2 {
 		copy(pd.query, rewritten)
 	}
+	p.mu.Unlock()
 	for _, t := range replaced {
 		// A displaced (theoretically impossible) pending query loses its
 		// reservation; report it so capacity accounting cannot leak.
