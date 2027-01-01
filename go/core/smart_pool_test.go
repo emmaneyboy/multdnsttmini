@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -438,7 +439,7 @@ func TestSmartPoolTransportAndSharedModeSnapshot(t *testing.T) {
 			t.Fatalf("per-clone snapshot = %+v, want only the clone resolver", snaps)
 		}
 		snap := e.resolvers.smartSnapshot()
-		if !snap.Enabled || snap.Backend != "idle" {
+		if !snap.Enabled || snap.Backend != "idle" || snap.SharedSource != "clone_assigned" {
 			t.Fatalf("always-on smart snapshot = %+v", snap)
 		}
 	})
@@ -493,9 +494,16 @@ func TestSmartPoolTransportAndSharedModeSnapshot(t *testing.T) {
 			t.Fatalf("shared snapshot resolvers=%d globals=%d, want 3/2", len(snaps), globals)
 		}
 		raw := e.Snapshot()
+		smart := e.resolvers.smartSnapshot()
+		if smart.SharedSource != "global" || smart.Inflight != 1 || smart.Eligible != 2 {
+			t.Fatalf("shared pool telemetry = %+v, want global source, one in-flight, and two eligible", smart)
+		}
 		for _, want := range []string{
 			`"smartPool"`,
 			`"mode":"shared"`,
+			`"sharedSource":"global"`,
+			`"inflight":1`,
+			`"poolMaxConcurrent"`,
 			`"poolState"`,
 			`"capacityQps"`,
 			`"inflight"`,
@@ -507,6 +515,18 @@ func TestSmartPoolTransportAndSharedModeSnapshot(t *testing.T) {
 			if !strings.Contains(raw, want) {
 				t.Errorf("Snapshot JSON missing %s", want)
 			}
+		}
+	})
+
+	t.Run("shared mode reports clone fallback source", func(t *testing.T) {
+		e, _ := newHealthTestEnv(t, func(cfg *Config) {
+			cfg.SmartPool.Mode = SmartModeShared
+			cfg.Clones[0].Resolvers = []ResolverConfig{cloneResolver}
+			cfg.Resolvers = nil
+		})
+		snap := e.resolvers.smartSnapshot()
+		if snap.SharedSource != "clone_fallback" || snap.SharedCandidates != 1 {
+			t.Fatalf("fallback shared pool telemetry = %+v, want clone_fallback/1", snap)
 		}
 	})
 }
@@ -530,6 +550,52 @@ func TestSmartPoolPerResolverInFlightCap(t *testing.T) {
 	second := smartPlanKeys(t, e.resolvers, req)
 	if len(second) != 1 || second[0] == first[0] {
 		t.Fatalf("second plan = %v (first=%v), want the unsaturated resolver", second, first)
+	}
+}
+
+func TestSmartPoolSharedModeSharesCapacityAcrossClones(t *testing.T) {
+	resolver := smartTestResolver("shared", "192.0.2.1:53")
+	backup := smartTestResolver("backup", "192.0.2.2:53")
+	e, c := newHealthTestEnv(t, func(cfg *Config) {
+		cfg.SmartPool.Mode = SmartModeShared
+		cfg.SmartPool.MaxConcurrent = 1
+		cfg.Resolvers = []ResolverConfig{resolver, backup}
+		cfg.Clones[0].Resolvers = []ResolverConfig{resolver}
+		second := cfg.Clones[0]
+		second.ID = "clone-2"
+		second.Name = "clone-2"
+		cfg.Clones = append(cfg.Clones, second)
+	})
+	firstReq := smartPlanRequest{CloneID: c.cfg.ID}
+	first := e.resolvers.smartPlanContext(context.Background(), firstReq)
+	if len(first) != 1 {
+		t.Fatalf("first clone plan = %v, want one resolver", first)
+	}
+
+	secondReq := smartPlanRequest{CloneID: "clone-2"}
+	second := e.resolvers.smartPlanContext(context.Background(), secondReq)
+	if len(second) != 1 {
+		t.Fatalf("second clone plan = %v, want its fair share", second)
+	}
+
+	waitCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	firstCloneResult := make(chan []ResolverConfig, 1)
+	go func() {
+		firstCloneResult <- e.resolvers.smartPlanContext(waitCtx, firstReq)
+	}()
+
+	e.resolvers.smartReportForClone(resolverKey(second[0]), "clone-2", 10*time.Millisecond, dnsttclient.QuerySuccess)
+	e.resolvers.smartReportForClone(resolverKey(first[0]), c.cfg.ID, 10*time.Millisecond, dnsttclient.QuerySuccess)
+
+	select {
+	case planned := <-firstCloneResult:
+		if len(planned) != 1 {
+			t.Fatalf("first clone plan after capacity release = %v, want one resolver", planned)
+		}
+		e.resolvers.smartReportForClone(resolverKey(planned[0]), c.cfg.ID, 10*time.Millisecond, dnsttclient.QuerySuccess)
+	case <-waitCtx.Done():
+		t.Fatal("first clone did not resume after capacity was released")
 	}
 }
 

@@ -209,6 +209,9 @@ data class SmartPoolSnapshot(
     val worstScore: Double = 0.0,
     val sharedCandidates: Int = 0,
     val eligible: Int = 0,
+    val inflight: Int = 0,
+    val poolMaxConcurrent: Int = 0,
+    val sharedSource: String = "",
 )
 
 @Serializable

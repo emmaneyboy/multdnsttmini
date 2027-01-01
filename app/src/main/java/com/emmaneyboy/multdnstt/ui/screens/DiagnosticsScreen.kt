@@ -220,7 +220,7 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             StatTile("Queries", formatCount(pool.queries), Modifier.weight(1f))
-                            StatTile("Dup", "×${pool.queryDuplication}", Modifier.weight(1f))
+                            StatTile("Max hedge", "×${pool.queryDuplication}", Modifier.weight(1f))
                             StatTile(
                                 "Limited",
                                 formatCount(pool.rateLimited),
@@ -239,10 +239,13 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                         KeyValueRow("Strategy", SmartPoolStrategy.fromWire(pool.strategy).label)
                         if (SmartPoolMode.fromWire(pool.mode) == SmartPoolMode.SHARED) {
                             Note(
-                                "Shared candidates: ${pool.sharedCandidates} · Eligible: ${pool.eligible}",
+                                "Source: ${pool.sharedSource.ifBlank { "unknown" }} · " +
+                                    "${pool.sharedCandidates} candidates · ${pool.eligible} eligible · " +
+                                    "${pool.inflight}/${pool.poolMaxConcurrent} in flight",
                             )
                         }
                         KeyValueRow("State", pool.backend.ifBlank { "idle" })
+                        KeyValueRow("In flight", "${pool.inflight}/${pool.poolMaxConcurrent}")
                         KeyValueRow(
                             "Best resolver",
                             if (pool.bestResolver.isBlank()) "—" else
@@ -263,7 +266,7 @@ fun DiagnosticsScreen(vm: MainViewModel) {
                         )
                         KeyValueRow(
                             "Policy",
-                            "dup ×${pool.queryDuplication} · max ${pool.maxConcurrent} in-flight/resolver · " +
+                            "hedge up to ×${pool.queryDuplication} · max ${pool.maxConcurrent} in-flight/resolver · " +
                                 "probe ${pool.probeIntervalSec}s/${pool.degradedProbeIntervalSec}s degraded · " +
                                 "recovery ${pool.recoveryCooldownSec}s",
                         )

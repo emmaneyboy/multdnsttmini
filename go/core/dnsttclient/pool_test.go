@@ -25,6 +25,25 @@ type testPolicy struct {
 	ch       chan testOutcome
 }
 
+type adaptiveTestPolicy struct {
+	*testPolicy
+	backup ResolverTarget
+	delay  time.Duration
+}
+
+func (p *adaptiveTestPolicy) HedgeAfter(ResolverTarget) time.Duration {
+	return p.delay
+}
+
+func (p *adaptiveTestPolicy) PlanHedge(_ []byte, used []ResolverTarget) []ResolverTarget {
+	for _, target := range used {
+		if target.Key == p.backup.Key {
+			return nil
+		}
+	}
+	return []ResolverTarget{p.backup}
+}
+
 func newTestPolicy(planFn func(attempt int) []ResolverTarget) *testPolicy {
 	return &testPolicy{planFn: planFn, ch: make(chan testOutcome, 64)}
 }
@@ -257,6 +276,84 @@ func TestPoolPacketConnTimeoutReportsAndReleases(t *testing.T) {
 			t.Fatal("WriteTo after Close succeeded, want closed error")
 		}
 	})
+}
+
+func TestPoolPacketConnHedgesOnlyAfterPrimaryIsSlow(t *testing.T) {
+	primary := testUDPTarget(startDNSServer(t, 0, false))
+	backup := testUDPTarget(startDNSServer(t, 0, true))
+	base := newTestPolicy(func(int) []ResolverTarget {
+		return []ResolverTarget{primary}
+	})
+	policy := &adaptiveTestPolicy{
+		testPolicy: base,
+		backup:     backup,
+		delay:      150 * time.Millisecond,
+	}
+	pc, _ := newTestPool(t, policy, time.Second, primary, backup)
+	started := time.Now()
+	if _, err := pc.WriteTo(makeTestQuery(), nil); err != nil {
+		t.Fatalf("WriteTo: %v", err)
+	}
+	select {
+	case pkt := <-pc.recvCh:
+		if len(pkt.data) < 12 || pkt.data[2]&0x80 == 0 {
+			t.Fatalf("unexpected backup response: %+v", pkt)
+		}
+		if time.Since(started) < policy.delay {
+			t.Fatalf("backup responded before hedge delay: %s", time.Since(started))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for adaptive backup response")
+	}
+
+	outcomes := collectOutcomes(t, policy.ch, 2)
+	var primaryShadowed, backupSuccess bool
+	for _, outcome := range outcomes {
+		primaryShadowed = primaryShadowed ||
+			(outcome.key == primary.Key && outcome.outcome == QueryShadowed)
+		backupSuccess = backupSuccess ||
+			(outcome.key == backup.Key && outcome.outcome == QuerySuccess)
+	}
+	if !primaryShadowed || !backupSuccess {
+		t.Fatalf("adaptive hedge outcomes = %+v, want primary shadowed and backup successful", outcomes)
+	}
+}
+
+func TestPoolPacketConnHedgesImmediatelyAfterRateLimit(t *testing.T) {
+	primary := testUDPTarget(startDNSServer(t, 2, true))
+	backup := testUDPTarget(startDNSServer(t, 0, true))
+	base := newTestPolicy(func(int) []ResolverTarget {
+		return []ResolverTarget{primary}
+	})
+	policy := &adaptiveTestPolicy{
+		testPolicy: base,
+		backup:     backup,
+		delay:      2 * time.Second,
+	}
+	pc, _ := newTestPool(t, policy, time.Second, primary, backup)
+	if _, err := pc.WriteTo(makeTestQuery(), nil); err != nil {
+		t.Fatalf("WriteTo: %v", err)
+	}
+	select {
+	case pkt := <-pc.recvCh:
+		if len(pkt.data) < 12 || pkt.data[2]&0x80 == 0 {
+			t.Fatalf("unexpected backup response: %+v", pkt)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("rate-limited primary did not trigger an immediate backup")
+	}
+
+	outcomes := collectOutcomes(t, policy.ch, 2)
+	var primaryLimited, backupSuccess bool
+	for _, outcome := range outcomes {
+		primaryLimited = primaryLimited ||
+			(outcome.key == primary.Key && outcome.outcome == QueryRateLimited)
+		backupSuccess = backupSuccess ||
+			(outcome.key == backup.Key && outcome.outcome == QuerySuccess)
+	}
+	if !primaryLimited || !backupSuccess {
+		t.Fatalf("rate-limit hedge outcomes = %+v, want primary limited and backup successful", outcomes)
+	}
 }
 
 func TestPoolPacketConnReleasesSkippedTarget(t *testing.T) {

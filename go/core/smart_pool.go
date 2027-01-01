@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sort"
@@ -72,27 +73,72 @@ type smartResolverState struct {
 type smartPlanRequest struct {
 	CloneID  string
 	Assigned []ResolverConfig
+	Excluded map[string]bool
+	MaxTargets int
+	IsHedge bool
 }
 
 // smartQueryPolicy adapts one tunnel (and its clone scope) to the shared smart
 // resolver pool. It is created when a smart-pool session is dialled.
 type smartQueryPolicy struct {
 	engine   *Engine
+	ctx      context.Context
 	cloneID  string
 	assigned []ResolverConfig
 }
 
 func (q *smartQueryPolicy) PlanQuery(query []byte, attempt int) []dnsttclient.ResolverTarget {
+	if q == nil {
+		return nil
+	}
+	return q.PlanQueryContext(q.ctx, query, attempt)
+}
+
+func (q *smartQueryPolicy) PlanQueryContext(ctx context.Context, query []byte, attempt int) []dnsttclient.ResolverTarget {
 	if q == nil || q.engine == nil || q.engine.resolvers == nil {
 		return nil
 	}
-	picked := q.engine.resolvers.smartPlan(smartPlanRequest{CloneID: q.cloneID, Assigned: q.assigned})
+	if ctx == nil {
+		ctx = q.ctx
+	}
+	picked := q.engine.resolvers.smartPlanContext(ctx, smartPlanRequest{
+		CloneID: q.cloneID, Assigned: q.assigned, MaxTargets: 1,
+	})
 	if len(picked) == 0 {
 		return nil
 	}
 	out := make([]dnsttclient.ResolverTarget, 0, len(picked))
 	for _, r := range picked {
-		out = append(out, dnsttclient.ResolverTarget{Key: resolverKey(r), Type: r.Type, Address: r.Address})
+		out = append(out, dnsttclient.ResolverTarget{
+			Key: resolverKey(r), Type: r.Type, Address: r.Address, CloneID: q.cloneID,
+		})
+	}
+	return out
+}
+
+func (q *smartQueryPolicy) HedgeAfter(primary dnsttclient.ResolverTarget) time.Duration {
+	if q == nil || q.engine == nil || q.engine.resolvers == nil {
+		return 0
+	}
+	return q.engine.resolvers.smartHedgeDelay(primary.Key)
+}
+
+func (q *smartQueryPolicy) PlanHedge(query []byte, used []dnsttclient.ResolverTarget) []dnsttclient.ResolverTarget {
+	if q == nil || q.engine == nil || q.engine.resolvers == nil {
+		return nil
+	}
+	excluded := make(map[string]bool, len(used))
+	for _, target := range used {
+		excluded[target.Key] = true
+	}
+	picked := q.engine.resolvers.smartPlanContext(q.ctx, smartPlanRequest{
+		CloneID: q.cloneID, Assigned: q.assigned, Excluded: excluded, MaxTargets: 1, IsHedge: true,
+	})
+	out := make([]dnsttclient.ResolverTarget, 0, len(picked))
+	for _, r := range picked {
+		out = append(out, dnsttclient.ResolverTarget{
+			Key: resolverKey(r), Type: r.Type, Address: r.Address, CloneID: q.cloneID,
+		})
 	}
 	return out
 }
@@ -101,7 +147,26 @@ func (q *smartQueryPolicy) ReportQuery(target dnsttclient.ResolverTarget, rtt ti
 	if q == nil || q.engine == nil || q.engine.resolvers == nil {
 		return
 	}
-	q.engine.resolvers.smartReport(target.Key, rtt, outcome)
+	q.engine.resolvers.smartReportForClone(target.Key, target.CloneID, rtt, outcome)
+}
+
+func (p *resolverPool) smartHedgeDelay(primaryKey string) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.smartCfg.QueryDuplication <= 1 {
+		return 0
+	}
+	delay := 250 * time.Millisecond
+	if st := p.stats[primaryKey]; st != nil && st.smart.hasRTT {
+		delay = time.Duration(st.smart.ewmaRTTMs * 1.5 * float64(time.Millisecond))
+	}
+	if delay < 150*time.Millisecond {
+		return 150 * time.Millisecond
+	}
+	if delay > 800*time.Millisecond {
+		return 800 * time.Millisecond
+	}
+	return delay
 }
 
 func (p *resolverPool) smartEnabledLocked() bool {
@@ -572,17 +637,37 @@ func (p *resolverPool) smartApplyOutcomeLocked(st *resolverStats, now time.Time,
 }
 
 func (p *resolverPool) smartReport(key string, rtt time.Duration, outcome dnsttclient.QueryOutcome) {
+	p.smartReportForClone(key, "", rtt, outcome)
+}
+
+func (p *resolverPool) smartReportForClone(key, cloneID string, rtt time.Duration, outcome dnsttclient.QueryOutcome) {
 	if p == nil || strings.TrimSpace(key) == "" {
 		return
 	}
 	now := time.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if cloneID != "" && outcome != dnsttclient.QueryRateLimitSignal {
+		if p.smartCloneInflight[cloneID] > 0 {
+			p.smartCloneInflight[cloneID]--
+			if p.smartCloneInflight[cloneID] == 0 {
+				delete(p.smartCloneInflight, cloneID)
+			}
+			p.notifySmartWaitersLocked()
+		}
+	}
 	st := p.stats[key]
 	if st == nil {
 		return
 	}
 	p.smartApplyOutcomeLocked(st, now, rtt, outcome)
+}
+
+func (p *resolverPool) notifySmartWaitersLocked() {
+	if p.smartChanged != nil {
+		close(p.smartChanged)
+	}
+	p.smartChanged = make(chan struct{})
 }
 
 func (p *resolverPool) smartApplyProbe(key string, ok bool, rtt time.Duration) {
@@ -657,6 +742,7 @@ func (p *resolverPool) smartTransportFor(c *clone) ([]dnsttclient.ResolverTarget
 	}
 	policy := &smartQueryPolicy{
 		engine:   p.eng,
+		ctx:      c.ctx,
 		cloneID:  c.cfg.ID,
 		assigned: append([]ResolverConfig(nil), c.cfg.Resolvers...),
 	}
@@ -1014,16 +1100,137 @@ func (p *resolverPool) smartLeastBadLocked(cands []*resolverStats, now time.Time
 	return best
 }
 
-// smartPlan chooses the resolver(s) for one outgoing DNS query and reserves
-// soft capacity for the selected targets.
+// smartPlan chooses resolver(s) for one DNS query. Shared-mode callers wait
+// for weighted in-flight shares, while borrowing capacity not used by peers.
 func (p *resolverPool) smartPlan(req smartPlanRequest) []ResolverConfig {
+	return p.smartPlanContext(context.Background(), req)
+}
+
+func (p *resolverPool) smartPlanContext(ctx context.Context, req smartPlanRequest) []ResolverConfig {
 	if p == nil {
 		return nil
 	}
-	now := time.Now()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	if p.smartCfg.Mode != SmartModeShared || req.CloneID == "" {
+		out := p.smartPlanLocked(req)
+		p.mu.Unlock()
+		return out
+	}
+	if p.smartCloneWaiters == nil {
+		p.smartCloneWaiters = make(map[string]int)
+	}
+	p.smartCloneWaiters[req.CloneID]++
+	p.notifySmartWaitersLocked()
+	defer func() {
+		p.mu.Lock()
+		p.smartCloneWaiters[req.CloneID]--
+		if p.smartCloneWaiters[req.CloneID] <= 0 {
+			delete(p.smartCloneWaiters, req.CloneID)
+		}
+		p.notifySmartWaitersLocked()
+		p.mu.Unlock()
+	}()
+	for {
+		if ctx.Err() != nil {
+			p.mu.Unlock()
+			return nil
+		}
+		share, capacity := p.smartCloneShareLocked(req.CloneID, req)
+		if capacity == 0 {
+			out := p.smartPlanLocked(req)
+			p.mu.Unlock()
+			return out
+		}
+		inflight := p.smartCloneInflight[req.CloneID]
+		poolInflight := p.smartCloneInflightTotalLocked()
+		if inflight < share && poolInflight < capacity {
+			available := share - inflight
+			if poolAvailable := capacity - poolInflight; available > poolAvailable {
+				available = poolAvailable
+			}
+			if req.MaxTargets <= 0 || req.MaxTargets > available {
+				req.MaxTargets = available
+			}
+			out := p.smartPlanLocked(req)
+			p.mu.Unlock()
+			return out
+		}
+		changed := p.smartChanged
+		p.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-changed:
+		}
+		p.mu.Lock()
+	}
+}
+
+func (p *resolverPool) smartCloneInflightTotalLocked() int {
+	total := 0
+	for _, inflight := range p.smartCloneInflight {
+		total += inflight
+	}
+	return total
+}
+
+func (p *resolverPool) smartCloneShareLocked(cloneID string, req smartPlanRequest) (share, capacity int) {
+	poolReq := req
+	poolReq.Excluded = nil
+	candidateCount := len(p.smartCandidateStatsLocked(poolReq))
+	if candidateCount == 0 {
+		return 0, 0
+	}
+	capacity = candidateCount * p.effectiveMaxConcurrentLocked()
+	if capacity < 1 {
+		capacity = 1
+	}
+	activeWeight := 0
+	for id := range p.smartCloneInflight {
+		if p.smartCloneInflight[id] > 0 || p.smartCloneWaiters[id] > 0 {
+			activeWeight += p.smartCloneWeightLocked(id)
+		}
+	}
+	for id, waiters := range p.smartCloneWaiters {
+		if waiters > 0 {
+			if _, tracked := p.smartCloneInflight[id]; tracked {
+				continue
+			}
+			activeWeight += p.smartCloneWeightLocked(id)
+		}
+	}
+	if activeWeight == 0 {
+		activeWeight = p.smartCloneWeightLocked(cloneID)
+	}
+	share = int(math.Ceil(float64(capacity) * float64(p.smartCloneWeightLocked(cloneID)) / float64(activeWeight)))
+	if share < 1 {
+		share = 1
+	}
+	return share, capacity
+}
+
+func (p *resolverPool) smartCloneWeightLocked(cloneID string) int {
+	if weight := p.smartCloneWeights[cloneID]; weight > 0 {
+		return weight
+	}
+	return 1
+}
+
+func (p *resolverPool) smartPlanLocked(req smartPlanRequest) []ResolverConfig {
+	now := time.Now()
 	cands := p.smartCandidateStatsLocked(req)
+	if len(req.Excluded) > 0 {
+		filtered := cands[:0]
+		for _, st := range cands {
+			if !req.Excluded[resolverKey(st.cfg)] {
+				filtered = append(filtered, st)
+			}
+		}
+		cands = filtered
+	}
 	if len(cands) == 0 {
 		return nil
 	}
@@ -1047,7 +1254,11 @@ func (p *resolverPool) smartPlan(req smartPlanRequest) []ResolverConfig {
 		strategy = SmartStrategyAuto
 	}
 
-	chosen := make([]*resolverStats, 0, 3)
+	targetLimit := req.MaxTargets
+	if targetLimit <= 0 {
+		targetLimit = 3
+	}
+	chosen := make([]*resolverStats, 0, targetLimit)
 	var primary *resolverStats
 	if allBackoff {
 		primary = p.smartLeastBadLocked(cands, now)
@@ -1064,6 +1275,9 @@ func (p *resolverPool) smartPlan(req smartPlanRequest) []ResolverConfig {
 	}
 	if dup > 3 {
 		dup = 3
+	}
+	if req.MaxTargets > 0 && dup > req.MaxTargets {
+		dup = req.MaxTargets
 	}
 	for len(chosen) < dup {
 		next := p.smartNextDistinctLocked(cands, chosen, now)
@@ -1082,6 +1296,12 @@ func (p *resolverPool) smartPlan(req smartPlanRequest) []ResolverConfig {
 		sm.bucketCount++
 		sm.lastSelected = now
 		p.smartQueries++
+		if req.CloneID != "" {
+			if p.smartCloneInflight == nil {
+				p.smartCloneInflight = make(map[string]int)
+			}
+			p.smartCloneInflight[req.CloneID]++
+		}
 		out = append(out, st.cfg)
 	}
 	if req.CloneID != "" {
@@ -1090,7 +1310,7 @@ func (p *resolverPool) smartPlan(req smartPlanRequest) []ResolverConfig {
 		}
 		p.smartCloneQueries[req.CloneID]++
 	}
-	if len(chosen) > 1 {
+	if req.IsHedge || len(chosen) > 1 {
 		p.smartDuplicated++
 	}
 	// Formatting the decision string is only needed for telemetry and logs;
@@ -1132,6 +1352,7 @@ func (p *resolverPool) smartSnapshot() SmartPoolSnapshot {
 		RateLimited:         p.smartRateLimited,
 		Timeouts:            p.smartTimeouts,
 		LastDecision:        p.smartLastDecision,
+		SharedSource:        p.sharedSource,
 	}
 	if !p.smartLastDecisionAt.IsZero() {
 		snap.LastDecisionMs = p.smartLastDecisionAt.UnixMilli()
@@ -1168,18 +1389,14 @@ func (p *resolverPool) smartSnapshot() SmartPoolSnapshot {
 		}
 	}
 
-	for _, st := range candidates {
-		state := p.smartStateLocked(st, now)
-		if state == "healthy" || state == "recovering" || state == "degraded" {
-			snap.Eligible++
-		}
-	}
 	snap.Total = len(candidates)
+	snap.PoolMaxConcurrent = len(candidates) * p.effectiveMaxConcurrentLocked()
 	var best, worst *resolverStats
 	bestScore := math.Inf(-1)
 	worstScore := math.Inf(1)
 	for _, st := range candidates {
 		p.smartTickLocked(st, now)
+		snap.Inflight += st.smart.inflight
 		state := p.smartStateLocked(st, now)
 		switch state {
 		case "healthy":
@@ -1201,6 +1418,9 @@ func (p *resolverPool) smartSnapshot() SmartPoolSnapshot {
 			worst, worstScore = st, score
 		}
 	}
+	eligible := p.smartEligibleLocked(candidates, now)
+	eligible = p.smartRankCandidatesLocked(eligible, p.effectiveMaxConcurrentLocked(), now)
+	snap.Eligible = len(eligible)
 	if best != nil {
 		snap.BestResolver = best.cfg.Name
 		if snap.BestResolver == "" {

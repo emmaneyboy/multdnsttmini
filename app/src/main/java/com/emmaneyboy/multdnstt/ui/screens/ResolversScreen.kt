@@ -139,7 +139,7 @@ fun ResolversScreen(vm: MainViewModel, onNavigate: (String) -> Unit) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatTile("Queries", formatCount(pool.queries), Modifier.weight(1f))
-                    StatTile("Dup", "×${pool.queryDuplication}", Modifier.weight(1f))
+                    StatTile("Max hedge", "×${pool.queryDuplication}", Modifier.weight(1f))
                     StatTile(
                         "Limited",
                         formatCount(pool.rateLimited),
@@ -159,7 +159,7 @@ fun ResolversScreen(vm: MainViewModel, onNavigate: (String) -> Unit) {
                         "worst ${pool.worstResolver.ifBlank { "—" }} " +
                         "(${String.format(Locale.US, "%.1f", pool.worstScore)}) · " +
                         "${SmartPoolMode.fromWire(pool.mode).label} · " +
-                        "${SmartPoolStrategy.fromWire(pool.strategy).label} · dup ×${pool.queryDuplication}",
+                        "${SmartPoolStrategy.fromWire(pool.strategy).label} · hedge up to ×${pool.queryDuplication}",
                 )
                 if (pool.backend == "backing_off") {
                     Note(

@@ -280,9 +280,10 @@ fun SettingsScreen(vm: MainViewModel) {
                     )
                 }
                 HelpText(
-                    "Duplication sends each query to the selected resolver and, when above 1, the next-best " +
-                        "healthy resolver; the first valid reply wins and the sibling is released without penalty. " +
-                        "Keep duplication at 1 on metered or battery-constrained devices.",
+                    "Starts with one resolver. Above 1, the pool sends a distinct backup only when the first " +
+                        "reply is slow or rate-limited; the delay adapts to measured latency. Higher limits can " +
+                        "use more data and battery when resolvers are slow. In shared mode, concurrent slots " +
+                        "are weighted by clone weight, and idle shares can be borrowed.",
                 )
                 HorizontalDivider(color = p.border)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

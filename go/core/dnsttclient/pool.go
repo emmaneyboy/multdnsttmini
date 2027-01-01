@@ -21,6 +21,7 @@ type ResolverTarget struct {
 	Key     string
 	Type    string
 	Address string
+	CloneID string
 }
 
 // QueryOutcome is the per-query feedback reported to the policy.
@@ -46,6 +47,17 @@ type QueryPolicy interface {
 	ReportQuery(target ResolverTarget, rtt time.Duration, outcome QueryOutcome)
 }
 
+// AdaptiveHedgePolicy selects a backup only after the primary has had time to
+// respond. Policies opt in when they can safely reserve a distinct target.
+type AdaptiveHedgePolicy interface {
+	HedgeAfter(primary ResolverTarget) time.Duration
+	PlanHedge(query []byte, used []ResolverTarget) []ResolverTarget
+}
+
+type ContextQueryPolicy interface {
+	PlanQueryContext(context.Context, []byte, int) []ResolverTarget
+}
+
 const (
 	defaultQueryTimeout = 2500 * time.Millisecond
 	maxPoolTargets      = 64
@@ -67,9 +79,14 @@ type receivedDNS struct {
 }
 
 type pendingDNS struct {
-	id      uint16
-	sentAt  time.Time
-	targets []ResolverTarget
+	id        uint16
+	sentAt    time.Time
+	targets   []ResolverTarget
+	attempted []ResolverTarget
+	query     []byte
+	hedgeAt   time.Time
+	hedge      AdaptiveHedgePolicy
+	hedgeBusy  bool
 	// reserved is the subset of targets the policy reserved capacity for.
 	// Unreserved safety-net targets are no longer emitted in Smart Pool Only
 	// builds; keeping the flag lets accounting ignore any reportable target
@@ -251,11 +268,14 @@ func (p *poolPacketConn) handleResponse(from ResolverTarget, data []byte) {
 
 	p.mu.Lock()
 	pd := p.pending[id]
+	var selected ResolverTarget
+	selectedReserved := false
 	if pd != nil {
 		member := false
 		for _, t := range pd.targets {
 			if t.Key == from.Key {
 				member = true
+				selected = t
 				break
 			}
 		}
@@ -265,8 +285,15 @@ func (p *poolPacketConn) handleResponse(from ResolverTarget, data []byte) {
 			p.mu.Unlock()
 			return
 		}
-		delete(p.pending, id)
-		p.recent[id] = now.Add(poolRecentTTL)
+		selectedReserved = pd.isReserved(from.Key)
+		if pd.hedge == nil || (rcode != 2 && rcode != 5) {
+			delete(p.pending, id)
+			p.recent[id] = now.Add(poolRecentTTL)
+		} else {
+			pd.targets = removeTarget(pd.targets, from.Key)
+			pd.reserved = removeTarget(pd.reserved, from.Key)
+			pd.hedgeAt = now
+		}
 	}
 	seenRecent := false
 	if pd == nil {
@@ -283,14 +310,17 @@ func (p *poolPacketConn) handleResponse(from ResolverTarget, data []byte) {
 	if pd != nil {
 		rtt := now.Sub(pd.sentAt)
 		if rcode == 2 || rcode == 5 { // SERVFAIL or REFUSED => rate-limit signal
-			if pd.isReserved(from.Key) {
-				p.policy.ReportQuery(from, rtt, QueryRateLimited)
+			if selectedReserved {
+				p.policy.ReportQuery(selected, rtt, QueryRateLimited)
 			}
-			p.releaseShadowed(pd, from)
+			if pd.hedge == nil {
+				p.releaseShadowed(pd, from)
+				return
+			}
 			return
 		}
-		if pd.isReserved(from.Key) {
-			p.policy.ReportQuery(from, rtt, QuerySuccess)
+		if selectedReserved {
+			p.policy.ReportQuery(selected, rtt, QuerySuccess)
 		}
 		p.releaseShadowed(pd, from)
 		// A valid response continues below and is forwarded to DNSPacketConn.
@@ -316,6 +346,16 @@ func (p *poolPacketConn) handleResponse(from ResolverTarget, data []byte) {
 	}
 }
 
+func removeTarget(targets []ResolverTarget, key string) []ResolverTarget {
+	filtered := targets[:0]
+	for _, target := range targets {
+		if target.Key != key {
+			filtered = append(filtered, target)
+		}
+	}
+	return filtered
+}
+
 func (p *poolPacketConn) releaseShadowed(pd *pendingDNS, winner ResolverTarget) {
 	for _, t := range pd.reserved {
 		if t.Key != winner.Key {
@@ -336,12 +376,18 @@ func (p *poolPacketConn) sweepLoop() {
 			return
 		case now := <-ticker.C:
 			var expired [][]ResolverTarget
+			var hedges []*pendingDNS
 			p.mu.Lock()
 			for id, pd := range p.pending {
 				if now.Sub(pd.sentAt) >= p.queryTimeout {
 					delete(p.pending, id)
 					p.recent[id] = now.Add(poolRecentTTL)
 					expired = append(expired, pd.reserved)
+					continue
+				}
+				if pd.hedge != nil && !pd.hedgeAt.IsZero() && !now.Before(pd.hedgeAt) && !pd.hedgeBusy {
+					pd.hedgeBusy = true
+					hedges = append(hedges, pd)
 				}
 			}
 			for id, until := range p.recent {
@@ -355,7 +401,70 @@ func (p *poolPacketConn) sweepLoop() {
 					p.policy.ReportQuery(t, 0, QueryTimeout)
 				}
 			}
+			for _, pd := range hedges {
+				go p.launchHedge(pd)
+			}
 		}
+	}
+}
+
+func (p *poolPacketConn) launchHedge(pd *pendingDNS) {
+	p.mu.Lock()
+	current := p.pending[pd.id] == pd
+	used := append([]ResolverTarget(nil), pd.attempted...)
+	query := append([]byte(nil), pd.query...)
+	p.mu.Unlock()
+	if !current {
+		return
+	}
+
+	planned := pd.hedge.PlanHedge(query, used)
+	if len(planned) == 0 {
+		p.mu.Lock()
+		if p.pending[pd.id] == pd {
+			pd.hedgeAt = time.Time{}
+			pd.hedgeBusy = false
+		}
+		p.mu.Unlock()
+		return
+	}
+
+	target := planned[0]
+	p.mu.Lock()
+	if p.pending[pd.id] != pd {
+		p.mu.Unlock()
+		p.policy.ReportQuery(target, 0, QueryShadowed)
+		return
+	}
+	var pt *poolTarget
+	for _, existing := range pd.attempted {
+		if existing.Key == target.Key {
+			p.mu.Unlock()
+			p.policy.ReportQuery(target, 0, QueryShadowed)
+			return
+		}
+	}
+	pt = p.targets[target.Key]
+	if pt == nil {
+		pd.hedgeAt = time.Time{}
+		pd.hedgeBusy = false
+		p.mu.Unlock()
+		p.policy.ReportQuery(target, 0, QueryShadowed)
+		return
+	}
+	pd.targets = append(pd.targets, target)
+	pd.reserved = append(pd.reserved, target)
+	pd.attempted = append(pd.attempted, target)
+	delay := pd.hedge.HedgeAfter(pd.attempted[0])
+	if delay <= 0 {
+		delay = 250 * time.Millisecond
+	}
+	pd.hedgeAt = time.Now().Add(delay)
+	pd.hedgeBusy = false
+	_, err := pt.conn.WriteTo(query, pt.addr)
+	p.mu.Unlock()
+	if err != nil {
+		p.removePendingTarget(pd.id, pd, target, err)
 	}
 }
 
@@ -406,7 +515,13 @@ func (p *poolPacketConn) WriteTo(query []byte, _ net.Addr) (int, error) {
 		return 0, net.ErrClosed
 	default:
 	}
-	planned := p.policy.PlanQuery(query, int(p.attempt.Add(1)-1))
+	attempt := int(p.attempt.Add(1) - 1)
+	var planned []ResolverTarget
+	if policy, ok := p.policy.(ContextQueryPolicy); ok {
+		planned = policy.PlanQueryContext(p.ctx, query, attempt)
+	} else {
+		planned = p.policy.PlanQuery(query, attempt)
+	}
 	targets := make([]*poolTarget, 0, len(planned))
 	reserved := make([]ResolverTarget, 0, len(planned))
 	skipped := make([]ResolverTarget, 0)
@@ -426,7 +541,7 @@ func (p *poolPacketConn) WriteTo(query []byte, _ net.Addr) (int, error) {
 			continue
 		}
 		targets = append(targets, pt)
-		reserved = append(reserved, pt.target)
+		reserved = append(reserved, t)
 	}
 	for _, t := range skipped {
 		// The policy reserved capacity for a target this tunnel did not open
@@ -452,9 +567,21 @@ func (p *poolPacketConn) WriteTo(query []byte, _ net.Addr) (int, error) {
 		sentAt:   now,
 		targets:  make([]ResolverTarget, 0, len(targets)),
 		reserved: append([]ResolverTarget(nil), reserved...),
+		query:    append([]byte(nil), wire...),
 	}
-	for _, t := range targets {
-		pd.targets = append(pd.targets, t.target)
+	for i := range targets {
+		pd.targets = append(pd.targets, reserved[i])
+	}
+	for _, t := range reserved {
+		pd.attempted = append(pd.attempted, t)
+	}
+	if len(reserved) == 1 {
+		if hedge, ok := p.policy.(AdaptiveHedgePolicy); ok {
+			if delay := hedge.HedgeAfter(reserved[0]); delay > 0 {
+				pd.hedge = hedge
+				pd.hedgeAt = now.Add(delay)
+			}
+		}
 	}
 	p.mu.Lock()
 	select {
@@ -472,6 +599,9 @@ func (p *poolPacketConn) WriteTo(query []byte, _ net.Addr) (int, error) {
 	if len(rewritten) >= 2 {
 		binary.BigEndian.PutUint16(rewritten[:2], id)
 	}
+	if len(rewritten) >= 2 {
+		copy(pd.query, rewritten)
+	}
 	for _, t := range replaced {
 		// A displaced (theoretically impossible) pending query loses its
 		// reservation; report it so capacity accounting cannot leak.
@@ -480,10 +610,10 @@ func (p *poolPacketConn) WriteTo(query []byte, _ net.Addr) (int, error) {
 
 	written := 0
 	var lastErr error
-	for _, t := range targets {
+	for i, t := range targets {
 		if _, err := t.conn.WriteTo(wire, t.addr); err != nil {
 			lastErr = err
-			p.removePendingTarget(id, pd, t.target, err)
+			p.removePendingTarget(id, pd, reserved[i], err)
 			continue
 		}
 		written++
@@ -525,8 +655,10 @@ func (p *poolPacketConn) removePendingTarget(id uint16, pd *pendingDNS, target R
 			cur.reserved, reservedMatched = filterTarget(cur.reserved)
 			removedReserved = reservedMatched
 		}
-		if len(cur.targets) == 0 {
+		if len(cur.targets) == 0 && cur.hedge == nil {
 			delete(p.pending, id)
+		} else if cur.hedge != nil {
+			cur.hedgeAt = time.Now()
 		}
 	}
 	p.mu.Unlock()

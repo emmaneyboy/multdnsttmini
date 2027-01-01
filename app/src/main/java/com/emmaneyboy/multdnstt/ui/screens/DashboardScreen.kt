@@ -491,7 +491,7 @@ fun DashboardScreen(
                     StatTile("Active", "${pool.active}/${pool.total}", Modifier.weight(1f))
                     StatTile("Healthy", pool.healthy.toString(), Modifier.weight(1f), accent = p.green)
                     StatTile("Queries", formatCount(pool.queries), Modifier.weight(1f))
-                    StatTile("Dup", "×${pool.queryDuplication}", Modifier.weight(1f))
+                    StatTile("Max hedge", "×${pool.queryDuplication}", Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatTile(
@@ -521,7 +521,9 @@ fun DashboardScreen(
                 }
                 if (SmartPoolMode.fromWire(pool.mode) == SmartPoolMode.SHARED) {
                     Note(
-                        "Shared candidates: ${pool.sharedCandidates} · Eligible: ${pool.eligible}",
+                        "Source: ${pool.sharedSource.ifBlank { "unknown" }} · " +
+                            "${pool.sharedCandidates} candidates · ${pool.eligible} eligible · " +
+                            "${pool.inflight}/${pool.poolMaxConcurrent} in flight",
                     )
                 }
                 if (pool.bestResolver.isNotBlank() || pool.worstResolver.isNotBlank()) {

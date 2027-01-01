@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"math/rand"
 	"net"
 	"sort"
 	"strings"
@@ -48,12 +49,17 @@ type resolverPool struct {
 	order     []string
 	lastNudge map[string]time.Time
 	smartCfg  SmartPoolConfig
+	sharedSource string
 
 	smartQueries        int64
 	smartDuplicated     int64
 	smartRateLimited    int64
 	smartTimeouts       int64
 	smartCloneQueries   map[string]int64
+	smartCloneInflight  map[string]int
+	smartCloneWaiters   map[string]int
+	smartCloneWeights   map[string]int
+	smartChanged        chan struct{}
 	smartLastDecision   string
 	smartLastDecisionAt time.Time
 	smartLastLog        time.Time
@@ -65,6 +71,10 @@ func newResolverPool(e *Engine) *resolverPool {
 		stats:             map[string]*resolverStats{},
 		lastNudge:         map[string]time.Time{},
 		smartCloneQueries: map[string]int64{},
+		smartCloneInflight: map[string]int{},
+		smartCloneWaiters: map[string]int{},
+		smartCloneWeights: map[string]int{},
+		smartChanged:      make(chan struct{}),
 		smartCfg:          defaultConfig().SmartPool,
 	}
 }
@@ -79,8 +89,26 @@ func (p *resolverPool) syncConfig(cfg Config) {
 	smart := cfg.SmartPool
 	smart.normalize() // Smart Pool Only: forces Enabled=true and fills defaults
 	p.smartCfg = smart
+	p.sharedSource = "clone_assigned"
+	if smart.Mode == SmartModeShared {
+		p.sharedSource = "global"
+		if len(cfg.Resolvers) == 0 {
+			p.sharedSource = "clone_fallback"
+		}
+	}
 	if p.smartCloneQueries == nil {
 		p.smartCloneQueries = map[string]int64{}
+	}
+	p.smartCloneWeights = make(map[string]int, len(cfg.Clones))
+	for _, clone := range cfg.Clones {
+		if !clone.Enabled {
+			continue
+		}
+		weight := clone.Weight
+		if weight < 1 {
+			weight = 1
+		}
+		p.smartCloneWeights[clone.ID] = weight
 	}
 	for _, old := range p.stats {
 		old.global = false
@@ -147,6 +175,7 @@ func (p *resolverPool) syncConfig(cfg Config) {
 	}
 	p.stats = next
 	p.order = order
+	p.notifySmartWaitersLocked()
 	if p.smartCfg.Mode == SmartModeShared {
 		globals := 0
 		for _, st := range p.stats {
@@ -510,7 +539,7 @@ func (p *resolverPool) degradedProbeInterval() time.Duration {
 
 func (p *resolverPool) startProbeLoop(ctx context.Context) {
 	go func() {
-		timer := time.NewTimer(2 * time.Second)
+		timer := time.NewTimer(jitterProbeInterval(2 * time.Second))
 		defer timer.Stop()
 		for {
 			select {
@@ -522,10 +551,18 @@ func (p *resolverPool) startProbeLoop(ctx context.Context) {
 				if p.hasDegraded() {
 					interval = p.degradedProbeInterval()
 				}
-				timer.Reset(interval)
+				timer.Reset(jitterProbeInterval(interval))
 			}
 		}
 	}()
+}
+
+func jitterProbeInterval(interval time.Duration) time.Duration {
+	spread := interval / 5
+	if spread <= 0 {
+		return interval
+	}
+	return interval - spread/2 + time.Duration(rand.Int63n(int64(spread)))
 }
 
 func (p *resolverPool) probeDue(ctx context.Context, limit int) {
